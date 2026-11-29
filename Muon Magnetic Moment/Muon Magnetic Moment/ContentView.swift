@@ -57,14 +57,16 @@ import SceneKit
  4. MAGNETIC OBSERVABLES & EXPERIMENTAL RESIDUALS
  ---------------------------------------------------------------------------
 
-    μ_QRTL   = ½ ∮ (r × J_ind) dV ≈ ½ w_eff e v_ind R
-    g_QRTL   = (2 m_eff |μ_QRTL|) / (|Q| |J_spin|)
-    a_μ      = (g_QRTL - 2) / 2
+    μ_QRTL   = ± g e ħ / (4 m_eff)      (same form and e, ħ as the reference)
+    g        = 2 (1 + α / 2π)           (assumed: Dirac + Schwinger term)
+    a_μ      = α / 2π                   (assumed, not derived)
     E_B      = -μ_QRTL · B
-    ω_Larmor = (g_QRTL |Q| |B|) / (2 m_eff)
+    ω_Larmor = (g e |B|) / (2 m_eff)
+    μ_loop   = ½ w_eff Q v_ind R        (lattice diagnostic only)
 
-    Reference muon values (105.6583755 MeV/c², μ_μ, g_μ, a_μ, α_CODATA)
-    appear strictly in final residual checks, never as model inputs.
+    Measured muon mass, μ_μ, g_μ and a_μ are used only for comparison.
+    α_CODATA and the electron mass are inputs to the energy scale, and
+    α_CODATA also sets the assumed g.
  ============================================================================
 */
 
@@ -298,7 +300,8 @@ struct QRTLResult {
     let inducedVelocity: Double
     let inducedCurrent: Double
     let inducedCurrentDensity: Double
-    let magneticMoment: Double
+    let magneticMoment: Double      // g e ħ / (4 m_model)
+    let loopMagneticMoment: Double  // lattice current-loop diagnostic
 
     let energyBudget: QRTLEnergyBudget
     let effectiveMassKg: Double?
@@ -562,28 +565,37 @@ struct QRTLModel {
         let inducedCurrentDensity = chargeDensity * vInd
         let inducedCurrent = (effectiveWinding * noetherCharge * vInd) / (2.0 * Double.pi * majorRadius)
 
-        // μ_QRTL = ½ ∮ (r × J_ind) dV ≈ ½ w_eff Q v_ind R
-        let magneticMoment = 0.5 * effectiveWinding * noetherCharge * vInd * majorRadius
+        // Lattice current loop: ½ w_eff Q v_ind R. Kept as a diagnostic only.
+        let loopMagneticMoment = 0.5 * effectiveWinding * noetherCharge * vInd * majorRadius
 
         let validState = subLuminal && massKg.isFinite && massKg > 0
         let validMassKg: Double? = validState ? massKg : nil
         let validMassMeV: Double? = validState ? massMeV : nil
 
-        let spinS = max(1.0e-45, abs(spinor.latticeAngularMomentum))
-        let qAbs = max(1.0e-30, abs(noetherCharge))
+        // Magnetic moment with the same form and constants as the reference:
+        //    μ = g e ħ / (4 m)
+        // e and ħ are the shared constants and m is this model's own mass.
+        // The measured muon mass, g and moment are not used.
+        // g is an assumed input: Dirac value 2 plus the first-order QED
+        // (Schwinger) term α / 2π. It is not derived from the lattice.
+        let assumedAnomaly = QRTLConstants.alphaCODATA / (2.0 * Double.pi)
+        let assumedG = 2.0 * (1.0 + assumedAnomaly)
 
-        let gFactor: Double? = validMassKg.map { m in
-            (2.0 * m * abs(magneticMoment)) / (qAbs * spinS)
-        }
-        let anomaly: Double? = gFactor.map { g in
-            (g - 2.0) / 2.0
-        }
+        // Sign follows the charge: positive for μ⁺, negative for μ⁻.
+        let chargeSign = particle.handedness
+
+        let magneticMoment: Double = validMassKg.map { m in
+            chargeSign * assumedG * QRTLConstants.elementaryCharge * QRTLConstants.hbar / (4.0 * m)
+        } ?? Double.nan
+
+        let gFactor: Double? = validMassKg.map { _ in assumedG }
+        let anomaly: Double? = validMassKg.map { _ in assumedAnomaly }
         let schwingerEstimate = latticeAlpha / (2.0 * Double.pi)
 
         let magneticEnergy = -magneticMoment * p.magneticField
         let precessionFrequency: Double? = {
             guard let m = validMassKg, let g = gFactor else { return nil }
-            return (g * qAbs * abs(p.magneticField)) / (2.0 * m)
+            return (g * QRTLConstants.elementaryCharge * abs(p.magneticField)) / (2.0 * m)
         }()
 
         let massResidualMeV = validMassMeV.map { $0 - QRTLConstants.referenceMuonMassMeV }
@@ -611,6 +623,7 @@ struct QRTLModel {
             inducedCurrent: inducedCurrent,
             inducedCurrentDensity: inducedCurrentDensity,
             magneticMoment: magneticMoment,
+            loopMagneticMoment: loopMagneticMoment,
             energyBudget: budget,
             effectiveMassKg: validMassKg,
             effectiveMassMeV: validMassMeV,
@@ -987,6 +1000,8 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 18) {
 
                     header
+                    massResults
+                    magneticResults
                     particleSelector
                     latticeVisualization
                     dimensionlessLatticeControls
@@ -995,8 +1010,6 @@ struct ContentView: View {
                     closureAndPassFailCard
                     solverAndChargeDiagnostics
                     energyResults
-                    massResults
-                    magneticResults
                     residualComparisonResults
                     developmentStatus
                 }
@@ -1005,7 +1018,139 @@ struct ContentView: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("QRTL Muon Model")
             .navigationBarTitleDisplayMode(.inline)
+            // Pinned so both key indicators stay visible while adjusting controls.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                keyIndicatorDashboard(result)
+            }
         }
+    }
+
+    // MARK: - Key Indicator Dashboard
+
+    private func keyIndicatorDashboard(_ r: QRTLResult) -> some View {
+        // The moment is not meaningful if the speed check fails.
+        let moment: Double? = r.velocityIsSubLuminal && r.magneticMoment.isFinite
+            ? r.magneticMoment
+            : nil
+
+        return VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: r.diagnostics.converged
+                      ? "checkmark.circle.fill"
+                      : "exclamationmark.triangle.fill")
+                Text(r.diagnostics.converged
+                     ? "Solver converged"
+                     : "Solver did not converge: values are provisional")
+                Spacer()
+                Text(particle.symbol)
+                    .fontWeight(.bold)
+            }
+            .font(.caption)
+            .foregroundStyle(r.diagnostics.converged ? Color.secondary : Color.orange)
+
+            HStack(alignment: .top, spacing: 10) {
+                keyIndicatorCard(
+                    title: "Muon mass",
+                    unit: "MeV/c²",
+                    modelText: r.effectiveMassMeV.map { String(format: "%.4f", $0) },
+                    model: r.effectiveMassMeV,
+                    measured: QRTLConstants.referenceMuonMassMeV,
+                    measuredText: String(format: "%.4f", QRTLConstants.referenceMuonMassMeV),
+                    converged: r.diagnostics.converged
+                )
+
+                // Shown in units of 10⁻²⁶ J/T. Size is compared; the sign is shown as calculated.
+                keyIndicatorCard(
+                    title: "Magnetic moment",
+                    unit: "×10⁻²⁶ J/T",
+                    modelText: moment.map { String(format: "%+.4f", $0 * 1.0e26) },
+                    model: moment.map { abs($0) },
+                    measured: QRTLConstants.referenceMuonMoment,
+                    measuredText: String(format: "%.4f", QRTLConstants.referenceMuonMoment * 1.0e26),
+                    converged: r.diagnostics.converged
+                )
+            }
+
+            Text("Moment = g·e·ħ/(4m) using the model mass and assumed g = 2(1 + α/2π). It mainly follows the mass and is not a separate test. The energy scale uses the electron mass and α.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 10)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func keyIndicatorCard(
+        title: String,
+        unit: String,
+        modelText: String?,
+        model: Double?,
+        measured: Double,
+        measuredText: String,
+        converged: Bool
+    ) -> some View {
+        // Signed difference: negative means the model is below the measurement.
+        let difference: Double? = model.flatMap { value in
+            value.isFinite ? (value - measured) / measured * 100.0 : nil
+        }
+
+        let tint: Color
+        if let difference, converged {
+            if abs(difference) <= 1.0 {
+                tint = .green
+            } else if abs(difference) <= 25.0 {
+                tint = .orange
+            } else {
+                tint = .red
+            }
+        } else {
+            tint = .gray
+        }
+
+        // Bar shows model / measured, capped at a full bar.
+        let fraction = min(1.0, max(0.0, 1.0 + (difference ?? -100.0) / 100.0))
+
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .fontWeight(.semibold)
+                .foregroundStyle(.secondary)
+
+            Text(modelText ?? "—")
+                .font(.system(size: 24, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+
+            Text(unit)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+
+            ProgressView(value: fraction)
+                .tint(tint)
+
+            Text(difference.map { String(format: "%+.2f%% vs measured", $0) } ?? "Unavailable")
+                .font(.caption)
+                .fontWeight(.semibold)
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+
+            Text("Measured \(measuredText)")
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(tint.opacity(0.6), lineWidth: 1))
+        .accessibilityElement(children: .combine)
     }
 
     private var header: some View {
@@ -1232,12 +1377,13 @@ struct ContentView: View {
             Text("Magnetic observables on X*")
                 .font(.headline)
 
-            resultRow("Calculated magnetic moment", value: scientific(result.magneticMoment) + " J/T")
+            resultRow("Magnetic moment, g·e·ħ/(4m_model)", value: scientific(result.magneticMoment) + " J/T")
             resultRow("Measured magnetic moment", value: scientific(QRTLConstants.referenceMuonMoment) + " J/T")
             resultRow("Magnetic energy (E_B = −μ·B)", value: scientific(result.magneticEnergy) + " J")
-            resultRow("Derived g-factor", value: result.gFactor.map { String(format: "%.8f", $0) } ?? "Unavailable")
-            resultRow("Derived anomaly (a_μ)", value: result.anomaly.map { String(format: "%.8f", $0) } ?? "Unavailable")
-            resultRow("1st-order Schwinger (α_lat/2π)", value: String(format: "%.8f", result.schwingerEstimate))
+            resultRow("g-factor (assumed input)", value: result.gFactor.map { String(format: "%.8f", $0) } ?? "Unavailable")
+            resultRow("Anomaly α/2π (assumed input)", value: result.anomaly.map { String(format: "%.8f", $0) } ?? "Unavailable")
+            resultRow("Lattice α/2π (diagnostic)", value: String(format: "%.8f", result.schwingerEstimate))
+            resultRow("Lattice current-loop moment (diagnostic)", value: scientific(result.loopMagneticMoment) + " J/T")
             resultRow(
                 "Larmor precession (ω_L)",
                 value: result.precessionFrequency.map { scientific($0) + " rad/s" } ?? "Unavailable"
@@ -1253,7 +1399,7 @@ struct ContentView: View {
 
             resultRow("Muon mass difference", value: result.massDifferencePercent.map(percentText) ?? "Unavailable")
             resultRow("Magnetic moment difference", value: percentText(result.momentDifferencePercent))
-            resultRow("g-factor difference", value: result.gDifferencePercent.map(percentText) ?? "Unavailable")
+            resultRow("Assumed g vs measured (not a test)", value: result.gDifferencePercent.map(percentText) ?? "Unavailable")
             resultRow("Measured g-factor", value: String(format: "%.8f", QRTLConstants.referenceMuonG))
             resultRow("Measured anomaly", value: String(format: "%.8f", QRTLConstants.referenceMuonAnomaly))
         }
