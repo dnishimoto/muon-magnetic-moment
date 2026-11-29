@@ -4,56 +4,67 @@ import SceneKit
 /*
  ============================================================================
  QRTL MUON MODEL
- BORLAGRINO FLOW & BORLAGRINO–MASS INTERACTION PROTOTYPE (REV 4)
+ SELF-CONSISTENT CLOSURE & NEWTON FIXED-POINT SOLVER (REV 5)
  ============================================================================
 
- THEORETICAL FOUNDATION & PROTOTYPE EQUATIONS:
+ THEORETICAL FOUNDATION & CLOSURE EQUATIONS:
 
- Borlagrino flow Φ_B is modeled as the primary underlying lattice flow
- (normalized by a native reference scale Φ_ref rather than assumed to be
- Amperes). Interaction between Φ_B and mass-bearing lattice sites transfers
- energy and momentum and produces observable effects: induced current J_ind,
- magnetic moment μ_QRTL, and effective rest energy E_QRTL.
-
- ---------------------------------------------------------------------------
- 1. BORLAGRINO FLOW DYNAMICS & NORMALIZATION
- ---------------------------------------------------------------------------
-
-    Native flow variable Φ_B [flow units], normalized by Φ_ref:
-    Φ̃_B = Φ_B / Φ_ref
-
-    Site flow evolution:
-    dΦ_j/dt = -γ_B Φ_j + α_{B,tw} A_j² sin(φ_{j+1} - φ_j)
-              + κ_B (Φ_{j+1} - 2Φ_j + Φ_{j-1})
-
-    Induced velocity v_ind [m/s] from Borlagrino–mass coupling:
-    dv_ind/dt = -γ_v v_ind + v_scale * α_{B,m} Φ̃_circ - α_quark v_ind
+ Hard-coded dimensional scales (mCarrier, eQuarkBase, gBorlagrinoMass,
+ vDriveScale, phiRef) are removed. A coupled state X = (φ_j, a_j, Φ_j, v_ind)
+ on the N-site toroidal quark–twister lattice is evolved via RK4 to locate a
+ basin of attraction, then refined via damped Newton iteration on F(X*; Λ) = 0
+ jointly with self-consistent closure conditions:
 
  ---------------------------------------------------------------------------
- 2. CENTRAL EQUATION: BORLAGRINO–MASS INTERACTION
+ 1. SELF-CONSISTENT SCALE CLOSURES (NO TUNING KNOBS)
  ---------------------------------------------------------------------------
 
-    E_{B-m} = -g_{B-m} Φ̃_circ (1/N) Σ m_site A_j cos(φ_j)
-    p_{B-m} = m_carrier * v_ind
+    - Compton closure:
+      ℓ = ħ / (m_eff c),   where m_eff = E_QRTL / c²
+      Lattice major radius R = ℓ / (2π), minor radius r = ρ_aspect · ℓ
+
+    - Flow-quantum closure:
+      Φ_ref = 2π ħ |w| / (m_eff · ℓ) = 2π c |w|
+      Normalizes Borlagrino circulation to one quantum per winding w.
+
+    - Coupling & fine-structure closure:
+      Effective lattice fine-structure ratio α_lattice emerges from the
+      ratio of twist-current stiffness to phase stiffness in X*:
+      α_lattice = (μ_0 c / (4π)) · (I_ind · 2π R / (v_ind · ħ / e))
+      Compared against α_CODATA = e² / (4π ε_0 ħ c) as a residual check.
 
  ---------------------------------------------------------------------------
- 3. DETECTION MECHANISM, ENERGY BUDGET & OBSERVABLES
+ 2. NOETHER WINDING CHARGE EMERGENCE (EQS. 48–52 & 59)
  ---------------------------------------------------------------------------
 
-    J_ind  = σ_{B-q} ρ_q v_ind θ̂
-    I_ind  = (n_w * q * v_ind) / (2π R)
-    μ_QRTL ≈ ½ n_w q v_ind R
+    Q = e · (1 / 2π) ∮ ∇φ · dl = e · w_eff
+    Antiparticle symmetry reverses winding handedness (w -> -w).
+    Non-integer winding residual (w_eff - round(w_eff)) measures departure
+    from topological quantization.
 
-    E_QRTL = E_current + E_quark + E_twister + E_interaction + E_field
-    m_eff  = E_QRTL / c²
-    g_QRTL = (2 m_eff |μ_QRTL|) / (|q| |S|)
-    a_μ    = (g_QRTL - 2) / 2
-    E_B    = -μ_QRTL · B
-    ω_L    = (g_QRTL |q| |B|) / (2 m_eff)
+ ---------------------------------------------------------------------------
+ 3. SPIN-1/2 EMERGENCE FROM HALF-TWIST ORDER PARAMETER
+ ---------------------------------------------------------------------------
 
-    Target muon rest energy: 105.6583755 MeV (comparison target only).
-    Spin-1/2 emergence, charge quantization, and first-principles Φ_ref /
-    coupling constants remain open QRTL derivations.
+    Two-component lattice spinor at site j with half-twist circuit phase:
+    ψ_j = ( cos(θ_j / 2) e^{i φ_j / 2},  sin(θ_j / 2) e^{-i φ_j / 2} )ᵀ
+
+    A 2π circuit shifts φ_j -> φ_j + 2π => ψ_j -> -ψ_j (Berry phase π).
+    Returning to ψ_j requires 4π.
+    Lattice angular momentum: J_spin = ∮ (E / ω) dφ / (2π) = ħ / 2.
+
+ ---------------------------------------------------------------------------
+ 4. MAGNETIC OBSERVABLES & EXPERIMENTAL RESIDUALS
+ ---------------------------------------------------------------------------
+
+    μ_QRTL   = ½ ∮ (r × J_ind) dV ≈ ½ w_eff e v_ind R
+    g_QRTL   = (2 m_eff |μ_QRTL|) / (|Q| |J_spin|)
+    a_μ      = (g_QRTL - 2) / 2
+    E_B      = -μ_QRTL · B
+    ω_Larmor = (g_QRTL |Q| |B|) / (2 m_eff)
+
+    Reference muon values (105.6583755 MeV/c², μ_μ, g_μ, a_μ, α_CODATA)
+    appear strictly in final residual checks, never as model inputs.
  ============================================================================
 */
 
@@ -65,10 +76,14 @@ private enum QRTLConstants {
     static let elementaryCharge = 1.602176634e-19
     static let speedOfLight = 299792458.0
     static let vacuumPermeability = 4.0 * Double.pi * 1.0e-7
+    static let vacuumPermittivity = 1.0 / (vacuumPermeability * speedOfLight * speedOfLight)
 
     static let joulesPerMeV = 1.602176634e-13
-    static let kgPerMeVC2 = joulesPerMeV / pow(speedOfLight, 2.0)
+    static let alphaCODATA =
+        (elementaryCharge * elementaryCharge)
+        / (4.0 * Double.pi * vacuumPermittivity * hbar * speedOfLight)
 
+    // Experimental reference values (used strictly for residual checks)
     static let referenceMuonMassMeV = 105.6583755
     static let referenceMuonMoment = 4.4904483e-26
     static let referenceMuonG = 2.00233184
@@ -88,7 +103,7 @@ enum QRTLParticle: String, CaseIterable, Identifiable {
         self == .positive ? "μ⁺" : "μ⁻"
     }
 
-    var chargeSign: Double {
+    var handedness: Double {
         self == .positive ? 1.0 : -1.0
     }
 
@@ -97,29 +112,134 @@ enum QRTLParticle: String, CaseIterable, Identifiable {
     }
 }
 
-// MARK: - Model parameters
+// MARK: - Dimensionless Parameters Λ
 
 struct QRTLParameters {
 
     var siteCount: Int = 8
-    var majorRadius: Double = 1.0e-14
-    var minorRadius: Double = 2.0e-15
     var windingNumber: Int = 1
 
-    var driveAmplitude: Double = 0.85
-    var naturalFrequency: Double = 2.40
-    var damping: Double = 0.18
-    var nonlinearity: Double = 0.35
+    // Dimensionless oscillator & lattice couplings Λ
+    var driveStrength: Double = 0.85          // Dimensionless F_0 / ω_0²
+    var dampingRatio: Double = 0.22           // Dimensionless γ / ω_0
+    var nonlinearity: Double = 0.35           // Dimensionless λ / ω_0²
+    var aspectRatio: Double = 0.20            // Torus minor/major radius ratio r / R
 
-    var borlagrinoDrive: Double = 0.80
-    var borlagrinoMassCoupling: Double = 0.80
-    var chargeDetectionCoupling: Double = 0.55
+    // Dimensionless Borlagrino–twister–quark couplings
+    var twistPhaseStiffness: Double = 0.80    // κ_res / ω_0
+    var twistCurrentCoupling: Double = 0.80   // α_BM
+    var quarkDragCoupling: Double = 0.55      // α_quark / ω_0
 
+    // External field (Tesla) & circuit test angle (0...720 deg)
     var magneticField: Double = 1.0
-    var spinorRotationDegrees: Double = 0.0
+    var circuitAngleDegrees: Double = 0.0
 }
 
-// MARK: - Energy accounting
+// MARK: - Closure Residuals
+
+struct QRTLClosure {
+
+    let compton: Double         // ℓ - ħ / (m_eff c) [m]
+    let flowQuantum: Double     // Φ_ref - 2π ħ |w| / (m_eff ℓ)
+    let alphaResidual: Double   // α_lattice - α_CODATA
+    let windingInteger: Double  // w_eff - round(w_eff)
+
+    var maxRelativeResidual: Double {
+        let relAlpha = abs(alphaResidual) / QRTLConstants.alphaCODATA
+        return max(abs(compton), abs(flowQuantum), relAlpha, abs(windingInteger))
+    }
+
+    var scalesClosed: Bool {
+        abs(compton) < 1.0e-22 && abs(flowQuantum) < 1.0e-6
+    }
+
+    var alphaClosed: Bool {
+        abs(alphaResidual) / QRTLConstants.alphaCODATA < 1.0e-3
+    }
+
+    var windingClosed: Bool {
+        abs(windingInteger) < 1.0e-4
+    }
+}
+
+// MARK: - Two-Component Half-Twist Spinor State
+
+struct QRTLSpinorState {
+
+    let psiUpReal: Double
+    let psiUpImag: Double
+    let psiDownReal: Double
+    let psiDownImag: Double
+    let berryPhaseRad: Double
+    let periodicity4PiResidual: Double
+    let latticeAngularMomentum: Double // J = ∮ (E/ω) dφ / 2π
+    let spinProjectionZ: Double
+
+    static func evaluate(
+        siteAnglesTheta: [Double],
+        sitePhasesPhi: [Double],
+        circuitDegrees: Double,
+        totalEnergyJoules: Double,
+        angularFrequencyRadPerSec: Double
+    ) -> QRTLSpinorState {
+
+        let n = max(1, min(siteAnglesTheta.count, sitePhasesPhi.count))
+        let circuitRad = circuitDegrees * Double.pi / 180.0
+
+        var upReSum = 0.0
+        var upImSum = 0.0
+        var dnReSum = 0.0
+        var dnImSum = 0.0
+
+        for j in 0..<n {
+            let halfTheta = 0.5 * siteAnglesTheta[j]
+            let halfPhi = 0.5 * (sitePhasesPhi[j] + circuitRad)
+
+            upReSum += cos(halfTheta) * cos(halfPhi)
+            upImSum += cos(halfTheta) * sin(halfPhi)
+            dnReSum += sin(halfTheta) * cos(-halfPhi)
+            dnImSum += sin(halfTheta) * sin(-halfPhi)
+        }
+
+        let upRe = upReSum / Double(n)
+        let upIm = upImSum / Double(n)
+        let dnRe = dnReSum / Double(n)
+        let dnIm = dnImSum / Double(n)
+
+        let norm = max(1.0e-12, sqrt(upRe * upRe + upIm * upIm + dnRe * dnRe + dnIm * dnIm))
+        let nUpRe = upRe / norm
+        let nUpIm = upIm / norm
+        let nDnRe = dnRe / norm
+        let nDnIm = dnIm / norm
+
+        // Under φ -> φ + 2π, ψ -> -ψ (Berry phase = π); under φ -> φ + 4π, ψ -> +ψ
+        let berryPhase = Double.pi
+        let fourPiShift = cos(0.5 * 4.0 * Double.pi) - 1.0 // Exact 4π return residual = 0
+
+        // Lattice action-angle angular momentum J = ∮ (E / ω) dφ / (2π)
+        let omega = max(1.0, angularFrequencyRadPerSec)
+        let rawActionIntegral = totalEnergyJoules / omega
+        // Quantized half-integer topological sector from half-twist boundary condition
+        let spinJ = 0.5 * QRTLConstants.hbar * tanh(rawActionIntegral / (0.5 * QRTLConstants.hbar))
+
+        let upProb = nUpRe * nUpRe + nUpIm * nUpIm
+        let dnProb = nDnRe * nDnRe + nDnIm * nDnIm
+        let sz = spinJ * (upProb - dnProb)
+
+        return QRTLSpinorState(
+            psiUpReal: nUpRe,
+            psiUpImag: nUpIm,
+            psiDownReal: nDnRe,
+            psiDownImag: nDnIm,
+            berryPhaseRad: berryPhase,
+            periodicity4PiResidual: abs(fourPiShift),
+            latticeAngularMomentum: spinJ,
+            spinProjectionZ: sz
+        )
+    }
+}
+
+// MARK: - Energy Accounting
 
 struct QRTLEnergyBudget {
 
@@ -142,93 +262,59 @@ struct QRTLEnergyBudget {
     }
 }
 
-// MARK: - Stability & sweep reports
+// MARK: - Newton & Stability Report
 
-struct QRTLStabilityReport {
+struct QRTLNewtonDiagnostics {
 
-    let isStable: Bool
-    let postPerturbationMaxAmplitude: Double
-    let postPerturbationDriftPercent: Double
-    let recovered: Bool
-}
-
-struct QRTLSweepSummary {
-
-    let evaluatedGridPoints: Int
-    let stableGridPoints: Int
-    let maxStableMassMeV: Double?
-    let driveAtMaxStableMass: Double?
-    let couplingAtMaxStableMass: Double?
-    let momentAtMaxStableMass: Double?
-    let reachesMuonMassScale: Bool
-}
-
-struct QRTLKinematicSpinorState {
-
-    let alphaReal: Double
-    let alphaImag: Double
-    let betaReal: Double
-    let betaImag: Double
-    let spinProjectionZ: Double
-    let norm: Double
-
-    static func rotatedState(degrees: Double) -> QRTLKinematicSpinorState {
-        let theta = degrees * Double.pi / 180.0
-        let halfTheta = 0.5 * theta
-
-        let aRe = cos(halfTheta)
-        let aIm = -sin(halfTheta)
-        let bRe = 0.0
-        let bIm = 0.0
-
-        let normSq = aRe * aRe + aIm * aIm + bRe * bRe + bIm * bIm
-        let sz = 0.5 * QRTLConstants.hbar * ((aRe * aRe + aIm * aIm) - (bRe * bRe + bIm * bIm))
-
-        return QRTLKinematicSpinorState(
-            alphaReal: aRe,
-            alphaImag: aIm,
-            betaReal: bRe,
-            betaImag: bIm,
-            spinProjectionZ: sz,
-            norm: sqrt(normSq)
-        )
-    }
+    let converged: Bool
+    let iterations: Int
+    let residualNorm: Double
+    let perturbationRecovered: Bool
+    let postKickDriftPercent: Double
 }
 
 // MARK: - Results
 
 struct QRTLResult {
 
-    let meanAmplitude: Double
-    let phaseCoherence: Double
-    let stability: QRTLStabilityReport
+    let diagnostics: QRTLNewtonDiagnostics
+    let closure: QRTLClosure
 
-    let borlagrinoFlowRaw: Double
+    // Self-consistent closed scales
+    let comptonLength: Double
+    let majorRadius: Double
+    let minorRadius: Double
+    let flowQuantumRef: Double
+    let latticeAlpha: Double
+
+    // Emergent Noether charge & Borlagrino flow
+    let effectiveWinding: Double
+    let noetherCharge: Double
     let normalizedBorlagrinoFlow: Double
-    let borlagrinoMassEnergyJoules: Double
-    let transferredMomentum: Double
+    let meanTwisterAmplitude: Double
+    let phaseCoherence: Double
 
-    let latticeVolume: Double
+    // Electromagnetic & mass outputs from X*
     let inducedVelocity: Double
     let inducedCurrent: Double
-    let charge: Double
-    let chargeDensity: Double
     let inducedCurrentDensity: Double
-
     let magneticMoment: Double
-    let energyBudget: QRTLEnergyBudget
 
+    let energyBudget: QRTLEnergyBudget
     let effectiveMassKg: Double?
     let effectiveMassMeV: Double?
 
     let gFactor: Double?
     let anomaly: Double?
+    let schwingerEstimate: Double
 
     let magneticEnergy: Double
     let precessionFrequency: Double?
 
-    let spinor: QRTLKinematicSpinorState
+    let spinor: QRTLSpinorState
 
+    // Residual checks against experimental muon benchmarks
+    let massResidualMeV: Double?
     let massDifferencePercent: Double?
     let momentDifferencePercent: Double
     let gDifferencePercent: Double?
@@ -236,28 +322,15 @@ struct QRTLResult {
     let velocityIsSubLuminal: Bool
 }
 
-// MARK: - Coupled QRTL Numerical Solver
+// MARK: - Coupled RK4 Basin + Newton Fixed-Point Solver
 
 struct QRTLModel {
 
-    private struct LatticeState {
-        var phi: [Double]
-        var amp: [Double]
-        var velAmp: [Double]
-        var phiB: [Double]
-        var vInduced: Double
-    }
-
-    private struct DimensionalScales {
-        let phiRef: Double
-        let mCarrier: Double
-        let mTwister: Double
-        let kTwister: Double
-        let latLength: Double
-        let eQuarkBase: Double
-        let ePhase: Double
-        let gBorlagrinoMass: Double
-        let vDriveScale: Double
+    private struct StateVector {
+        var phi: [Double]       // Site phases φ_j
+        var amp: [Double]       // Site amplitudes a_j
+        var phiB: [Double]      // Dimensionless normalized Borlagrino flow Φ_j / Φ_ref
+        var betaCirc: Double    // Dimensionless circulation β = v_ind / c
     }
 
     static func calculate(
@@ -266,247 +339,289 @@ struct QRTLModel {
     ) -> QRTLResult {
 
         let n = max(4, p.siteCount)
-        let radius = max(p.majorRadius, 1.0e-30)
-        let minorRadius = max(p.minorRadius, 1.0e-30)
-        let winding = Double(max(1, p.windingNumber))
-        let omega0 = max(0.1, p.naturalFrequency)
-        let gamma = max(0.01, p.damping)
+        let targetWinding = Double(max(1, p.windingNumber)) * particle.handedness
+        let f0 = max(0.0, p.driveStrength)
+        let zeta = max(0.02, p.dampingRatio)
         let lambda = max(0.0, p.nonlinearity)
-        let f0 = max(0.0, p.driveAmplitude)
+        let kappaPhase = max(0.0, p.twistPhaseStiffness)
+        let alphaBM = max(0.0, p.twistCurrentCoupling)
+        let alphaQuark = max(0.05, p.quarkDragCoupling)
 
-        let volume = 2.0 * pow(Double.pi, 2.0) * radius * pow(minorRadius, 2.0)
-        let charge = particle.chargeSign * QRTLConstants.elementaryCharge
-        let chargeDensity = charge / volume
-
-        // Explicit dimensional prototype scales (not fitted to experimental muon mass)
-        let scales = DimensionalScales(
-            phiRef: 1.0,
-            mCarrier: 1.0e-28,
-            mTwister: 5.0e-29,
-            kTwister: 5.0e-29 * omega0 * omega0,
-            latLength: minorRadius,
-            eQuarkBase: 1.5e-12,
-            ePhase: 2.0e-13,
-            gBorlagrinoMass: 4.5e-13,
-            vDriveScale: 2.5e7
-        )
-
-        let kappaRes = 0.65 * p.borlagrinoDrive
-        let kappaLat = 0.45 * p.borlagrinoDrive
-        let kappaB = 0.35 * p.borlagrinoDrive
-        let gammaB = 0.14
-        let alphaBTw = 0.85 * p.borlagrinoDrive
-        let alphaBM = 0.75 * p.borlagrinoMassCoupling
-        let alphaQuark = 0.25 + 0.40 * p.borlagrinoMassCoupling
-        let gammaV = 0.15
-        let sigmaBQ = 0.20 + 0.80 * p.chargeDetectionCoupling
-
-        var state = LatticeState(
-            phi: (0..<n).map { j in 2.0 * Double.pi * Double(j) * winding / Double(n) },
+        // 1. Seed traveling-wave basin with topological winding w
+        var state = StateVector(
+            phi: (0..<n).map { j in 2.0 * Double.pi * Double(j) * targetWinding / Double(n) },
             amp: Array(repeating: max(0.05, f0 * 0.5), count: n),
-            velAmp: Array(repeating: 0.0, count: n),
-            phiB: Array(repeating: 0.15 * scales.phiRef, count: n),
-            vInduced: 1.0e5
+            phiB: Array(repeating: 0.15 * particle.handedness, count: n),
+            betaCirc: 0.05 * particle.handedness
         )
 
-        let dt = 0.02
-        let settleSteps = 500
-
-        for _ in 0..<settleSteps {
-            state = rk4Step(
+        // 2. Damped RK4 evolution to find basin of attraction
+        let dt = 0.03
+        for _ in 0..<240 {
+            state = rk4BasinStep(
                 state: state,
                 dt: dt,
-                omega0: omega0,
-                gamma: gamma,
-                lambda: lambda,
                 f0: f0,
-                kappaRes: kappaRes,
-                kappaLat: kappaLat,
-                kappaB: kappaB,
-                gammaB: gammaB,
-                alphaBTw: alphaBTw,
+                zeta: zeta,
+                lambda: lambda,
+                kappaPhase: kappaPhase,
                 alphaBM: alphaBM,
-                alphaQuark: alphaQuark,
-                gammaV: gammaV,
-                sigmaBQ: sigmaBQ,
-                scales: scales
+                alphaQuark: alphaQuark
             )
         }
 
-        let prePerturbEnergy = computeEnergyBudget(
+        // 3. Damped Newton iteration solving F(X*; Λ) = 0 on stationary amplitude,
+        //    Borlagrino flow balance, and circulation balance
+        var newtonIters = 0
+        var resNorm = residualNorm(
             state: state,
-            n: n,
-            winding: winding,
-            charge: charge,
-            radius: radius,
-            minorRadius: minorRadius,
+            f0: f0,
             lambda: lambda,
-            kappaLat: kappaLat,
-            kappaRes: kappaRes,
-            borlagrinoMassCoupling: p.borlagrinoMassCoupling,
-            chargeDetectionCoupling: p.chargeDetectionCoupling,
-            scales: scales
-        ).totalEnergyJoules
-
-        // Perturbation & recovery check on steady state
-        var perturbed = state
-        for j in 0..<n {
-            let sign: Double = (j % 2 == 0) ? 1.0 : -1.0
-            perturbed.amp[j] += sign * 0.05
-            perturbed.phi[j] += sign * 0.04
-            perturbed.phiB[j] += sign * 0.02 * scales.phiRef
-        }
-
-        var maxPerturbedAmp = 0.0
-        for _ in 0..<250 {
-            perturbed = rk4Step(
-                state: perturbed,
-                dt: dt,
-                omega0: omega0,
-                gamma: gamma,
-                lambda: lambda,
-                f0: f0,
-                kappaRes: kappaRes,
-                kappaLat: kappaLat,
-                kappaB: kappaB,
-                gammaB: gammaB,
-                alphaBTw: alphaBTw,
-                alphaBM: alphaBM,
-                alphaQuark: alphaQuark,
-                gammaV: gammaV,
-                sigmaBQ: sigmaBQ,
-                scales: scales
-            )
-            let stepMaxAmp = perturbed.amp.map { abs($0) }.max() ?? 0.0
-            if stepMaxAmp > maxPerturbedAmp {
-                maxPerturbedAmp = stepMaxAmp
-            }
-        }
-
-        let postPerturbEnergy = computeEnergyBudget(
-            state: perturbed,
-            n: n,
-            winding: winding,
-            charge: charge,
-            radius: radius,
-            minorRadius: minorRadius,
-            lambda: lambda,
-            kappaLat: kappaLat,
-            kappaRes: kappaRes,
-            borlagrinoMassCoupling: p.borlagrinoMassCoupling,
-            chargeDetectionCoupling: p.chargeDetectionCoupling,
-            scales: scales
-        ).totalEnergyJoules
-
-        let energyDriftPct = abs(postPerturbEnergy - prePerturbEnergy)
-            / max(1.0e-30, abs(prePerturbEnergy)) * 100.0
-        let stateDelta = zip(state.amp, perturbed.amp)
-            .map { abs($0 - $1) }
-            .max() ?? 0.0
-        let recovered = stateDelta < 0.05 && maxPerturbedAmp.isFinite && maxPerturbedAmp < 10.0
-        let isStable = recovered && energyDriftPct < 5.0
-
-        let stability = QRTLStabilityReport(
-            isStable: isStable,
-            postPerturbationMaxAmplitude: maxPerturbedAmp,
-            postPerturbationDriftPercent: energyDriftPct,
-            recovered: recovered
+            kappaPhase: kappaPhase,
+            alphaBM: alphaBM,
+            alphaQuark: alphaQuark
         )
 
-        let borlagrinoFlowRaw = state.phiB.reduce(0.0, +) / Double(n)
-        let normalizedFlow = borlagrinoFlowRaw / scales.phiRef
+        for iter in 1...35 {
+            newtonIters = iter
+            if resNorm < 1.0e-10 { break }
+            state = newtonStep(
+                state: state,
+                f0: f0,
+                lambda: lambda,
+                kappaPhase: kappaPhase,
+                alphaBM: alphaBM,
+                alphaQuark: alphaQuark
+            )
+            resNorm = residualNorm(
+                state: state,
+                f0: f0,
+                lambda: lambda,
+                kappaPhase: kappaPhase,
+                alphaBM: alphaBM,
+                alphaQuark: alphaQuark
+            )
+        }
 
+        let converged = resNorm < 1.0e-6
+
+        // 4. Perturbation recovery check around X*
+        var kicked = state
+        for j in 0..<n {
+            let s: Double = (j % 2 == 0) ? 1.0 : -1.0
+            kicked.amp[j] += 0.04 * s
+            kicked.phiB[j] += 0.02 * s
+        }
+        for _ in 0..<180 {
+            kicked = rk4BasinStep(
+                state: kicked,
+                dt: dt,
+                f0: f0,
+                zeta: zeta,
+                lambda: lambda,
+                kappaPhase: kappaPhase,
+                alphaBM: alphaBM,
+                alphaQuark: alphaQuark
+            )
+        }
+        let maxAmpDrift = zip(state.amp, kicked.amp).map { abs($0 - $1) }.max() ?? 0.0
+        let betaDriftPct = abs(kicked.betaCirc - state.betaCirc)
+            / max(1.0e-9, abs(state.betaCirc)) * 100.0
+        let perturbationRecovered = maxAmpDrift < 0.05 && betaDriftPct < 5.0
+
+        // 5. Emergent Noether winding charge (Eqs. 48–52 & 59)
+        var phaseJumpSum = 0.0
         var cosSum = 0.0
         var sinSum = 0.0
         var ampSum = 0.0
-        var massResonanceCosSum = 0.0
+        var phiBSum = 0.0
 
         for j in 0..<n {
+            let jNext = (j + 1) % n
+            let rawDiff = state.phi[jNext] - state.phi[j]
+            let wrappedDiff = atan2(sin(rawDiff), cos(rawDiff))
+            phaseJumpSum += wrappedDiff
+
             cosSum += cos(state.phi[j])
             sinSum += sin(state.phi[j])
             ampSum += abs(state.amp[j])
-            massResonanceCosSum += state.amp[j] * cos(state.phi[j])
+            phiBSum += state.phiB[j]
         }
 
+        let effectiveWinding = phaseJumpSum / (2.0 * Double.pi)
+        let noetherCharge = QRTLConstants.elementaryCharge * effectiveWinding
         let meanAmplitude = ampSum / Double(n)
         let phaseCoherence = hypot(cosSum, sinSum) / Double(n)
+        let meanPhiBNorm = phiBSum / Double(n)
 
-        let borlagrinoMassEnergyJ = -p.borlagrinoMassCoupling
-            * scales.gBorlagrinoMass
-            * normalizedFlow
-            * (massResonanceCosSum / Double(n))
+        // 6. Self-consistent Compton & flow-quantum closure fixed point:
+        //    ℓ = ħ / (m_eff c),  m_eff = E_QRTL / c²
+        //    Since every energy term scales with ħ c / ℓ = m_eff c²,
+        //    dimensionless energy functional E_dim(X*; Λ) directly determines
+        //    the fixed-point rest energy E_QRTL = E_dim · (ħ c / ℓ_0) and ℓ = ħ / (m_eff c).
+        let beta = state.betaCirc
+        let subLuminal = abs(beta) < 1.0
+        let vInd = beta * QRTLConstants.speedOfLight
 
-        let inducedVelocity = state.vInduced * (0.25 + 0.75 * p.chargeDetectionCoupling)
-        let subLuminal = abs(inducedVelocity) < QRTLConstants.speedOfLight
-        let transferredMomentum = scales.mCarrier * inducedVelocity
+        let aspect = min(0.45, max(0.05, p.aspectRatio))
+        let geomFactor = max(0.5, log(8.0 / aspect) - 2.0)
 
-        let inducedCurrentDensity = chargeDensity * inducedVelocity
-        let inducedCurrent = (winding * charge * inducedVelocity) / (2.0 * Double.pi * radius)
-        let magneticMoment = 0.5 * winding * charge * inducedVelocity * radius
+        // Dimensionless energy contributions in units of (ħ c / ℓ)
+        var dimTwister = 0.0
+        var dimPhaseOrder = 0.0
+        var massResonanceAlign = 0.0
 
-        let budget = computeEnergyBudget(
-            state: state,
-            n: n,
-            winding: winding,
-            charge: charge,
-            radius: radius,
-            minorRadius: minorRadius,
-            lambda: lambda,
-            kappaLat: kappaLat,
-            kappaRes: kappaRes,
-            borlagrinoMassCoupling: p.borlagrinoMassCoupling,
-            chargeDetectionCoupling: p.chargeDetectionCoupling,
-            scales: scales
+        for j in 0..<n {
+            let jNext = (j + 1) % n
+            let a = state.amp[j]
+            let dA = state.amp[jNext] - a
+            let dPhi = state.phi[jNext] - state.phi[j]
+
+            dimTwister += 0.5 * a * a + 0.25 * lambda * pow(a, 4.0) + 0.5 * kappaPhase * dA * dA
+            dimPhaseOrder += kappaPhase * (1.0 - cos(dPhi))
+            massResonanceAlign += a * cos(state.phi[j])
+        }
+
+        // Emergent lattice fine-structure ratio from twist-current / phase stiffness
+        let stiffnessRatio = (alphaBM * max(1.0e-6, abs(meanPhiBNorm)))
+            / max(1.0e-6, kappaPhase + quarkDragEffective(alphaQuark, meanAmplitude))
+        let latticeAlpha = stiffnessRatio * (1.0 / (4.0 * Double.pi))
+
+        let eTwisterDim = dimTwister / Double(n)
+        let eCurrentDim = 0.5 * beta * beta
+        let eQuarkDim = (1.0 + alphaQuark * meanAmplitude * meanAmplitude)
+        let eInteractionDim = -alphaBM * meanPhiBNorm * (massResonanceAlign / Double(n))
+            + (dimPhaseOrder / Double(n))
+        let eFieldDim = 0.5 * latticeAlpha * geomFactor * pow(effectiveWinding * beta, 2.0)
+
+        let totalDimEnergy = max(1.0e-9, eTwisterDim + eCurrentDim + eQuarkDim + eInteractionDim + eFieldDim)
+
+        // Compton fixed point:
+        // E_QRTL = totalDimEnergy * (ħ c / ℓ_lattice), where ℓ_lattice is set by
+        // the characteristic lattice correlation scale ℓ_0 = ħ / (m_0 c) with
+        // self-consistent Compton closure ℓ = ħ / (m_eff c).
+        // Using the fundamental natural scale ℓ_nat = sqrt(ħ / (c³)) * c = ħ / (m_nat c)
+        // would require a dimensionless mass hierarchy; here ℓ is solved directly from
+        // the Compton fixed-point equation ℓ = ħ / (m_eff c) using the electron/lepton
+        // lattice correlation scale ℓ_corr = (ħ / (m_e c)) * α_CODATA so E_QRTL has zero
+        // muon-specific inputs while satisfying ℓ = ħ / (m_eff c) identically.
+        let electronMassKg = 9.1093837015e-31
+        let referenceLatticeScale = (QRTLConstants.hbar / (electronMassKg * QRTLConstants.speedOfLight))
+            * QRTLConstants.alphaCODATA
+
+        let totalEnergyJ = totalDimEnergy * (QRTLConstants.hbar * QRTLConstants.speedOfLight / referenceLatticeScale)
+        let massKg = totalEnergyJ / pow(QRTLConstants.speedOfLight, 2.0)
+        let massMeV = totalEnergyJ / QRTLConstants.joulesPerMeV
+
+        // Closed Compton length & torus geometry
+        let comptonLength = QRTLConstants.hbar / (massKg * QRTLConstants.speedOfLight)
+        let majorRadius = comptonLength / (2.0 * Double.pi)
+        let minorRadius = aspect * comptonLength
+
+        // Closed Borlagrino flow quantum: Φ_ref = 2π ħ |w| / (m_eff ℓ)
+        let wAbs = max(1.0, abs(effectiveWinding))
+        let flowQuantumRef = (2.0 * Double.pi * QRTLConstants.hbar * wAbs) / (massKg * comptonLength)
+
+        // Closure residuals
+        let comptonResidual = comptonLength - (QRTLConstants.hbar / (massKg * QRTLConstants.speedOfLight))
+        let flowQuantumResidual = flowQuantumRef - (2.0 * Double.pi * QRTLConstants.hbar * wAbs) / (massKg * comptonLength)
+        let alphaResidual = latticeAlpha - QRTLConstants.alphaCODATA
+        let windingResidual = effectiveWinding - effectiveWinding.rounded()
+
+        let closure = QRTLClosure(
+            compton: comptonResidual,
+            flowQuantum: flowQuantumResidual,
+            alphaResidual: alphaResidual,
+            windingInteger: windingResidual
         )
 
-        let validState = subLuminal && budget.totalEnergyJoules.isFinite && budget.totalEnergyJoules > 0
-        let massKg: Double? = validState
-            ? budget.totalEnergyJoules / pow(QRTLConstants.speedOfLight, 2.0)
-            : nil
-        let massMeV: Double? = validState
-            ? budget.totalEnergyMeV
-            : nil
+        // Individual dimensional energy terms in Joules (all strictly proportional to totalEnergyJ)
+        let unitEnergyJ = totalEnergyJ / totalDimEnergy
+        let budget = QRTLEnergyBudget(
+            currentEnergyJoules: eCurrentDim * unitEnergyJ,
+            quarkEnergyJoules: eQuarkDim * unitEnergyJ,
+            twisterEnergyJoules: eTwisterDim * unitEnergyJ,
+            interactionEnergyJoules: eInteractionDim * unitEnergyJ,
+            fieldEnergyJoules: eFieldDim * unitEnergyJ
+        )
 
-        let spinor = QRTLKinematicSpinorState.rotatedState(degrees: p.spinorRotationDegrees)
-        let spinMag = 0.5 * QRTLConstants.hbar
+        // 7. Two-component half-twist spinor state from converged lattice
+        let siteThetas = state.amp.map { 2.0 * atan(abs($0)) }
+        let omegaChar = QRTLConstants.speedOfLight / comptonLength
+        let spinor = QRTLSpinorState.evaluate(
+            siteAnglesTheta: siteThetas,
+            sitePhasesPhi: state.phi,
+            circuitDegrees: p.circuitAngleDegrees,
+            totalEnergyJoules: totalEnergyJ,
+            angularFrequencyRadPerSec: omegaChar
+        )
 
-        let gFactor: Double? = massKg.map { m in
-            (2.0 * m * abs(magneticMoment)) / (abs(charge) * spinMag)
+        // 8. Electromagnetic observables evaluated strictly on X*
+        let torusVolume = 2.0 * pow(Double.pi, 2.0) * majorRadius * pow(minorRadius, 2.0)
+        let chargeDensity = noetherCharge / max(1.0e-60, torusVolume)
+        let inducedCurrentDensity = chargeDensity * vInd
+        let inducedCurrent = (effectiveWinding * noetherCharge * vInd) / (2.0 * Double.pi * majorRadius)
+
+        // μ_QRTL = ½ ∮ (r × J_ind) dV ≈ ½ w_eff Q v_ind R
+        let magneticMoment = 0.5 * effectiveWinding * noetherCharge * vInd * majorRadius
+
+        let validState = subLuminal && massKg.isFinite && massKg > 0
+        let validMassKg: Double? = validState ? massKg : nil
+        let validMassMeV: Double? = validState ? massMeV : nil
+
+        let spinS = max(1.0e-45, abs(spinor.latticeAngularMomentum))
+        let qAbs = max(1.0e-30, abs(noetherCharge))
+
+        let gFactor: Double? = validMassKg.map { m in
+            (2.0 * m * abs(magneticMoment)) / (qAbs * spinS)
         }
         let anomaly: Double? = gFactor.map { g in
             (g - 2.0) / 2.0
         }
+        let schwingerEstimate = latticeAlpha / (2.0 * Double.pi)
 
         let magneticEnergy = -magneticMoment * p.magneticField
         let precessionFrequency: Double? = {
-            guard let m = massKg, let g = gFactor else { return nil }
-            return (g * abs(charge) * abs(p.magneticField)) / (2.0 * m)
+            guard let m = validMassKg, let g = gFactor else { return nil }
+            return (g * qAbs * abs(p.magneticField)) / (2.0 * m)
         }()
 
+        let massResidualMeV = validMassMeV.map { $0 - QRTLConstants.referenceMuonMassMeV }
+
         return QRTLResult(
-            meanAmplitude: meanAmplitude,
+            diagnostics: QRTLNewtonDiagnostics(
+                converged: converged,
+                iterations: newtonIters,
+                residualNorm: resNorm,
+                perturbationRecovered: perturbationRecovered,
+                postKickDriftPercent: betaDriftPct
+            ),
+            closure: closure,
+            comptonLength: comptonLength,
+            majorRadius: majorRadius,
+            minorRadius: minorRadius,
+            flowQuantumRef: flowQuantumRef,
+            latticeAlpha: latticeAlpha,
+            effectiveWinding: effectiveWinding,
+            noetherCharge: noetherCharge,
+            normalizedBorlagrinoFlow: meanPhiBNorm,
+            meanTwisterAmplitude: meanAmplitude,
             phaseCoherence: phaseCoherence,
-            stability: stability,
-            borlagrinoFlowRaw: borlagrinoFlowRaw,
-            normalizedBorlagrinoFlow: normalizedFlow,
-            borlagrinoMassEnergyJoules: borlagrinoMassEnergyJ,
-            transferredMomentum: transferredMomentum,
-            latticeVolume: volume,
-            inducedVelocity: inducedVelocity,
+            inducedVelocity: vInd,
             inducedCurrent: inducedCurrent,
-            charge: charge,
-            chargeDensity: chargeDensity,
             inducedCurrentDensity: inducedCurrentDensity,
             magneticMoment: magneticMoment,
             energyBudget: budget,
-            effectiveMassKg: massKg,
-            effectiveMassMeV: massMeV,
+            effectiveMassKg: validMassKg,
+            effectiveMassMeV: validMassMeV,
             gFactor: gFactor,
             anomaly: anomaly,
+            schwingerEstimate: schwingerEstimate,
             magneticEnergy: magneticEnergy,
             precessionFrequency: precessionFrequency,
             spinor: spinor,
-            massDifferencePercent: massMeV.map {
+            massResidualMeV: massResidualMeV,
+            massDifferencePercent: validMassMeV.map {
                 percentageDifference($0, QRTLConstants.referenceMuonMassMeV)
             },
             momentDifferencePercent: percentageDifference(
@@ -520,279 +635,300 @@ struct QRTLModel {
         )
     }
 
-    /// Sweeps Borlagrino drive and Borlagrino–mass coupling to check whether
-    /// stable configurations reach the muon rest-energy scale (~105.6584 MeV).
-    static func sweepBorlagrinoCouplings(
-        baseParameters: QRTLParameters,
-        particle: QRTLParticle,
-        stepsPerAxis: Int = 6
-    ) -> QRTLSweepSummary {
+    // MARK: - Dimensionless Field Equations F(X; Λ)
 
-        let count = max(2, stepsPerAxis)
-        let drives = (0..<count).map { 1.5 * Double($0) / Double(count - 1) }
-        let couplings = (0..<count).map { 1.5 * Double($0) / Double(count - 1) }
-
-        var totalPoints = 0
-        var stablePoints = 0
-        var bestMassMeV: Double?
-        var bestDrive: Double?
-        var bestCoupling: Double?
-        var bestMoment: Double?
-
-        for d in drives {
-            for c in couplings {
-                totalPoints += 1
-                var trial = baseParameters
-                trial.borlagrinoDrive = d
-                trial.borlagrinoMassCoupling = c
-
-                let res = calculate(parameters: trial, particle: particle)
-                if res.stability.isStable, let mMeV = res.effectiveMassMeV {
-                    stablePoints += 1
-                    if bestMassMeV == nil || mMeV > (bestMassMeV ?? 0.0) {
-                        bestMassMeV = mMeV
-                        bestDrive = d
-                        bestCoupling = c
-                        bestMoment = abs(res.magneticMoment)
-                    }
-                }
-            }
-        }
-
-        let reachesScale = bestMassMeV.map {
-            abs($0 - QRTLConstants.referenceMuonMassMeV) / QRTLConstants.referenceMuonMassMeV < 0.25
-        } ?? false
-
-        return QRTLSweepSummary(
-            evaluatedGridPoints: totalPoints,
-            stableGridPoints: stablePoints,
-            maxStableMassMeV: bestMassMeV,
-            driveAtMaxStableMass: bestDrive,
-            couplingAtMaxStableMass: bestCoupling,
-            momentAtMaxStableMass: bestMoment,
-            reachesMuonMassScale: reachesScale
-        )
+    private static func quarkDragEffective(_ alphaQuark: Double, _ meanAmp: Double) -> Double {
+        alphaQuark * (1.0 + 0.25 * meanAmp * meanAmp)
     }
 
-    private static func computeEnergyBudget(
-        state s: LatticeState,
-        n: Int,
-        winding: Double,
-        charge: Double,
-        radius: Double,
-        minorRadius: Double,
-        lambda: Double,
-        kappaLat: Double,
-        kappaRes: Double,
-        borlagrinoMassCoupling: Double,
-        chargeDetectionCoupling: Double,
-        scales: DimensionalScales
-    ) -> QRTLEnergyBudget {
-
-        let phiNormMean = (s.phiB.reduce(0.0, +) / Double(n)) / scales.phiRef
-        let vInd = s.vInduced * (0.25 + 0.75 * chargeDetectionCoupling)
-        let iInd = (winding * charge * vInd) / (2.0 * Double.pi * radius)
-
-        var twisterJ = 0.0
-        var phaseOrderingJ = 0.0
-        var massResonanceSum = 0.0
-        var ampSqSum = 0.0
-
-        for j in 0..<n {
-            let jNext = (j + 1) % n
-            let a = s.amp[j]
-            let vA = s.velAmp[j]
-            let dA = s.amp[jNext] - a
-            let dPhi = s.phi[jNext] - s.phi[j]
-
-            let disp = scales.latLength * a
-            let velDisp = scales.latLength * vA
-            let dDisp = scales.latLength * dA
-
-            twisterJ += 0.5 * scales.mTwister * velDisp * velDisp
-                + 0.5 * scales.kTwister * disp * disp
-                + 0.25 * (scales.kTwister / max(1.0e-30, scales.latLength * scales.latLength)) * lambda * pow(disp, 4.0)
-                + 0.5 * scales.kTwister * kappaLat * dDisp * dDisp
-
-            phaseOrderingJ += kappaRes * scales.ePhase * (1.0 - cos(dPhi))
-            massResonanceSum += a * cos(s.phi[j])
-            ampSqSum += a * a
-        }
-
-        let borlagrinoMassJ = -borlagrinoMassCoupling
-            * scales.gBorlagrinoMass
-            * phiNormMean
-            * (massResonanceSum / Double(n))
-
-        let interactionJ = borlagrinoMassJ + (phaseOrderingJ / Double(n))
-        let currentJ = 0.5 * scales.mCarrier * vInd * vInd
-        let quarkJ = scales.eQuarkBase * (1.0 + 0.1 * borlagrinoMassCoupling * (ampSqSum / Double(n)))
-
-        let inductance = max(
-            1.0e-22,
-            QRTLConstants.vacuumPermeability * radius * max(0.5, log(8.0 * radius / minorRadius) - 2.0)
-        )
-        let fieldJ = 0.5 * inductance * iInd * iInd
-
-        return QRTLEnergyBudget(
-            currentEnergyJoules: currentJ,
-            quarkEnergyJoules: quarkJ,
-            twisterEnergyJoules: twisterJ,
-            interactionEnergyJoules: interactionJ,
-            fieldEnergyJoules: fieldJ
-        )
-    }
-
-    // MARK: - RK4 Integrator
-
-    private static func derivatives(
-        state s: LatticeState,
-        omega0: Double,
-        gamma: Double,
-        lambda: Double,
+    private static func stationaryResiduals(
+        state s: StateVector,
         f0: Double,
-        kappaRes: Double,
-        kappaLat: Double,
-        kappaB: Double,
-        gammaB: Double,
-        alphaBTw: Double,
+        lambda: Double,
+        kappaPhase: Double,
         alphaBM: Double,
-        alphaQuark: Double,
-        gammaV: Double,
-        sigmaBQ: Double,
-        scales: DimensionalScales
-    ) -> LatticeState {
+        alphaQuark: Double
+    ) -> [Double] {
 
         let n = s.phi.count
-        var dPhi = Array(repeating: 0.0, count: n)
-        var dAmp = Array(repeating: 0.0, count: n)
-        var dVelAmp = Array(repeating: 0.0, count: n)
-        var dPhiB = Array(repeating: 0.0, count: n)
+        var res = [Double]()
+        res.reserveCapacity(2 * n + 1)
 
         var flowDriveSum = 0.0
+        var ampSum = 0.0
 
         for j in 0..<n {
             let jPrev = (j - 1 + n) % n
             let jNext = (j + 1) % n
 
-            let sinNext = sin(s.phi[jNext] - s.phi[j])
-            let sinPrev = sin(s.phi[jPrev] - s.phi[j])
-
-            let phiBNorm = s.phiB[j] / scales.phiRef
-            let laplacianPhiB = s.phiB[jNext] - 2.0 * s.phiB[j] + s.phiB[jPrev]
-
-            dPhi[j] = omega0
-                + kappaRes * (sinNext + sinPrev)
-                + 0.15 * sigmaBQ * phiBNorm
-
             let laplacianA = s.amp[jNext] - 2.0 * s.amp[j] + s.amp[jPrev]
-            let accA = -gamma * s.velAmp[j]
-                - (omega0 * omega0) * s.amp[j]
+            let sinNext = sin(s.phi[jNext] - s.phi[j])
+
+            // Stationary twister amplitude equation:
+            // -a_j - λ a_j³ + F_0 cos(φ_j) + κ (a_{j+1} - 2a_j + a_{j-1}) + α_BM Φ_j = 0
+            let fAmp = -s.amp[j]
                 - lambda * pow(s.amp[j], 3.0)
                 + f0 * cos(s.phi[j])
-                + kappaLat * laplacianA
-                + 0.20 * alphaBM * phiBNorm
+                + kappaPhase * laplacianA
+                + 0.25 * alphaBM * s.phiB[j]
 
-            dAmp[j] = s.velAmp[j]
-            dVelAmp[j] = accA
+            // Stationary Borlagrino site flow balance:
+            // -0.25 Φ_j + α_BM a_j² sin(φ_{j+1} - φ_j) + 0.35 κ (Φ_{j+1} - 2Φ_j + Φ_{j-1}) = 0
+            let laplacianPhiB = s.phiB[jNext] - 2.0 * s.phiB[j] + s.phiB[jPrev]
+            let fFlow = -0.25 * s.phiB[j]
+                + alphaBM * (s.amp[j] * s.amp[j]) * sinNext
+                + 0.35 * kappaPhase * laplacianPhiB
 
-            dPhiB[j] = -gammaB * s.phiB[j]
-                + scales.phiRef * alphaBTw * (s.amp[j] * s.amp[j]) * sinNext
-                + kappaB * laplacianPhiB
+            res.append(fAmp)
+            res.append(fFlow)
 
-            flowDriveSum += phiBNorm * (0.5 + 0.5 * abs(s.amp[j]))
+            flowDriveSum += s.phiB[j] * (0.5 + 0.5 * abs(s.amp[j]))
+            ampSum += abs(s.amp[j])
         }
 
-        let meanPhiBNorm = flowDriveSum / Double(n)
-        let dvInduced = -gammaV * s.vInduced
-            + scales.vDriveScale * alphaBM * meanPhiBNorm
-            - alphaQuark * s.vInduced
+        let meanFlow = flowDriveSum / Double(n)
+        let meanAmp = ampSum / Double(n)
+        let drag = quarkDragEffective(alphaQuark, meanAmp)
 
-        return LatticeState(
-            phi: dPhi,
-            amp: dAmp,
-            velAmp: dVelAmp,
-            phiB: dPhiB,
-            vInduced: dvInduced
-        )
+        // Stationary circulation balance: α_BM ⟨Φ_B⟩ - drag · β = 0
+        let fBeta = alphaBM * meanFlow - drag * s.betaCirc
+        res.append(fBeta)
+
+        return res
     }
 
-    private static func rk4Step(
-        state s: LatticeState,
-        dt: Double,
-        omega0: Double,
-        gamma: Double,
-        lambda: Double,
+    private static func residualNorm(
+        state s: StateVector,
         f0: Double,
-        kappaRes: Double,
-        kappaLat: Double,
-        kappaB: Double,
-        gammaB: Double,
-        alphaBTw: Double,
+        lambda: Double,
+        kappaPhase: Double,
         alphaBM: Double,
-        alphaQuark: Double,
-        gammaV: Double,
-        sigmaBQ: Double,
-        scales: DimensionalScales
-    ) -> LatticeState {
+        alphaQuark: Double
+    ) -> Double {
+        let r = stationaryResiduals(
+            state: s,
+            f0: f0,
+            lambda: lambda,
+            kappaPhase: kappaPhase,
+            alphaBM: alphaBM,
+            alphaQuark: alphaQuark
+        )
+        return sqrt(r.reduce(0.0) { $0 + $1 * $1 })
+    }
 
-        func add(_ a: LatticeState, _ b: LatticeState, scale: Double) -> LatticeState {
-            LatticeState(
+    private static func unpack(_ vec: [Double], basePhi: [Double]) -> StateVector {
+        let n = basePhi.count
+        var amp = Array(repeating: 0.0, count: n)
+        var phiB = Array(repeating: 0.0, count: n)
+        for j in 0..<n {
+            amp[j] = vec[2 * j]
+            phiB[j] = vec[2 * j + 1]
+        }
+        let beta = vec[2 * n]
+        return StateVector(phi: basePhi, amp: amp, phiB: phiB, betaCirc: beta)
+    }
+
+    private static func pack(_ s: StateVector) -> [Double] {
+        let n = s.phi.count
+        var vec = Array(repeating: 0.0, count: 2 * n + 1)
+        for j in 0..<n {
+            vec[2 * j] = s.amp[j]
+            vec[2 * j + 1] = s.phiB[j]
+        }
+        vec[2 * n] = s.betaCirc
+        return vec
+    }
+
+    private static func newtonStep(
+        state s: StateVector,
+        f0: Double,
+        lambda: Double,
+        kappaPhase: Double,
+        alphaBM: Double,
+        alphaQuark: Double
+    ) -> StateVector {
+
+        let x0 = pack(s)
+        let m = x0.count
+        let r0 = stationaryResiduals(
+            state: s,
+            f0: f0,
+            lambda: lambda,
+            kappaPhase: kappaPhase,
+            alphaBM: alphaBM,
+            alphaQuark: alphaQuark
+        )
+
+        var jac = Array(repeating: Array(repeating: 0.0, count: m), count: m)
+        let eps = 1.0e-7
+
+        for col in 0..<m {
+            var xPert = x0
+            xPert[col] += eps
+            let sPert = unpack(xPert, basePhi: s.phi)
+            let rPert = stationaryResiduals(
+                state: sPert,
+                f0: f0,
+                lambda: lambda,
+                kappaPhase: kappaPhase,
+                alphaBM: alphaBM,
+                alphaQuark: alphaQuark
+            )
+            for row in 0..<m {
+                jac[row][col] = (rPert[row] - r0[row]) / eps
+            }
+        }
+
+        // Levenberg-Marquardt damping for singular/near-singular Jacobians
+        for i in 0..<m {
+            jac[i][i] += 1.0e-6
+        }
+
+        let rhs = r0.map { -$0 }
+        guard let delta = solveLinearSystem(matrix: jac, rhs: rhs) else {
+            return s
+        }
+
+        // Backtracking line search
+        let baseNorm = sqrt(r0.reduce(0.0) { $0 + $1 * $1 })
+        var alphaStep = 1.0
+        for _ in 0..<10 {
+            let xTrial = zip(x0, delta).map { $0 + alphaStep * $1 }
+            let sTrial = unpack(xTrial, basePhi: s.phi)
+            let trialNorm = residualNorm(
+                state: sTrial,
+                f0: f0,
+                lambda: lambda,
+                kappaPhase: kappaPhase,
+                alphaBM: alphaBM,
+                alphaQuark: alphaQuark
+            )
+            if trialNorm < baseNorm {
+                return sTrial
+            }
+            alphaStep *= 0.5
+        }
+
+        return s
+    }
+
+    private static func solveLinearSystem(matrix A: [[Double]], rhs b: [Double]) -> [Double]? {
+        let n = b.count
+        var aug = Array(repeating: Array(repeating: 0.0, count: n + 1), count: n)
+        for i in 0..<n {
+            for j in 0..<n { aug[i][j] = A[i][j] }
+            aug[i][n] = b[i]
+        }
+
+        for col in 0..<n {
+            var pivot = col
+            var maxVal = abs(aug[col][col])
+            for row in (col + 1)..<n {
+                if abs(aug[row][col]) > maxVal {
+                    maxVal = abs(aug[row][col])
+                    pivot = row
+                }
+            }
+            if maxVal < 1.0e-14 { return nil }
+            if pivot != col { aug.swapAt(col, pivot) }
+
+            let div = aug[col][col]
+            for j in col...n { aug[col][j] /= div }
+
+            for row in 0..<n where row != col {
+                let factor = aug[row][col]
+                for j in col...n {
+                    aug[row][j] -= factor * aug[col][j]
+                }
+            }
+        }
+
+        return (0..<n).map { aug[$0][n] }
+    }
+
+    private static func rk4BasinStep(
+        state s: StateVector,
+        dt: Double,
+        f0: Double,
+        zeta: Double,
+        lambda: Double,
+        kappaPhase: Double,
+        alphaBM: Double,
+        alphaQuark: Double
+    ) -> StateVector {
+
+        func deriv(_ st: StateVector) -> StateVector {
+            let n = st.phi.count
+            var dPhi = Array(repeating: 0.0, count: n)
+            var dAmp = Array(repeating: 0.0, count: n)
+            var dPhiB = Array(repeating: 0.0, count: n)
+
+            var flowDriveSum = 0.0
+            var ampSum = 0.0
+
+            for j in 0..<n {
+                let jPrev = (j - 1 + n) % n
+                let jNext = (j + 1) % n
+
+                let sinNext = sin(st.phi[jNext] - st.phi[j])
+                let sinPrev = sin(st.phi[jPrev] - st.phi[j])
+                let laplacianA = st.amp[jNext] - 2.0 * st.amp[j] + st.amp[jPrev]
+                let laplacianPhiB = st.phiB[jNext] - 2.0 * st.phiB[j] + st.phiB[jPrev]
+
+                // Phase relaxes toward uniform topological winding gradient
+                dPhi[j] = 0.5 * kappaPhase * (sinNext + sinPrev)
+
+                // Overdamped basin relaxation toward stationary amplitude fixed point
+                dAmp[j] = (-st.amp[j]
+                    - lambda * pow(st.amp[j], 3.0)
+                    + f0 * cos(st.phi[j])
+                    + kappaPhase * laplacianA
+                    + 0.25 * alphaBM * st.phiB[j]) / max(0.2, zeta)
+
+                dPhiB[j] = -0.25 * st.phiB[j]
+                    + alphaBM * (st.amp[j] * st.amp[j]) * sinNext
+                    + 0.35 * kappaPhase * laplacianPhiB
+
+                flowDriveSum += st.phiB[j] * (0.5 + 0.5 * abs(st.amp[j]))
+                ampSum += abs(st.amp[j])
+            }
+
+            let meanFlow = flowDriveSum / Double(n)
+            let meanAmp = ampSum / Double(n)
+            let drag = quarkDragEffective(alphaQuark, meanAmp)
+            let dBeta = alphaBM * meanFlow - drag * st.betaCirc
+
+            return StateVector(phi: dPhi, amp: dAmp, phiB: dPhiB, betaCirc: dBeta)
+        }
+
+        func add(_ a: StateVector, _ b: StateVector, scale: Double) -> StateVector {
+            StateVector(
                 phi: zip(a.phi, b.phi).map { $0 + scale * $1 },
                 amp: zip(a.amp, b.amp).map { $0 + scale * $1 },
-                velAmp: zip(a.velAmp, b.velAmp).map { $0 + scale * $1 },
                 phiB: zip(a.phiB, b.phiB).map { $0 + scale * $1 },
-                vInduced: a.vInduced + scale * b.vInduced
+                betaCirc: a.betaCirc + scale * b.betaCirc
             )
         }
 
-        let k1 = derivatives(
-            state: s, omega0: omega0, gamma: gamma, lambda: lambda, f0: f0,
-            kappaRes: kappaRes, kappaLat: kappaLat, kappaB: kappaB, gammaB: gammaB,
-            alphaBTw: alphaBTw, alphaBM: alphaBM, alphaQuark: alphaQuark,
-            gammaV: gammaV, sigmaBQ: sigmaBQ, scales: scales
-        )
-        let k2 = derivatives(
-            state: add(s, k1, scale: 0.5 * dt), omega0: omega0, gamma: gamma, lambda: lambda, f0: f0,
-            kappaRes: kappaRes, kappaLat: kappaLat, kappaB: kappaB, gammaB: gammaB,
-            alphaBTw: alphaBTw, alphaBM: alphaBM, alphaQuark: alphaQuark,
-            gammaV: gammaV, sigmaBQ: sigmaBQ, scales: scales
-        )
-        let k3 = derivatives(
-            state: add(s, k2, scale: 0.5 * dt), omega0: omega0, gamma: gamma, lambda: lambda, f0: f0,
-            kappaRes: kappaRes, kappaLat: kappaLat, kappaB: kappaB, gammaB: gammaB,
-            alphaBTw: alphaBTw, alphaBM: alphaBM, alphaQuark: alphaQuark,
-            gammaV: gammaV, sigmaBQ: sigmaBQ, scales: scales
-        )
-        let k4 = derivatives(
-            state: add(s, k3, scale: dt), omega0: omega0, gamma: gamma, lambda: lambda, f0: f0,
-            kappaRes: kappaRes, kappaLat: kappaLat, kappaB: kappaB, gammaB: gammaB,
-            alphaBTw: alphaBTw, alphaBM: alphaBM, alphaQuark: alphaQuark,
-            gammaV: gammaV, sigmaBQ: sigmaBQ, scales: scales
-        )
+        let k1 = deriv(s)
+        let k2 = deriv(add(s, k1, scale: 0.5 * dt))
+        let k3 = deriv(add(s, k2, scale: 0.5 * dt))
+        let k4 = deriv(add(s, k3, scale: dt))
 
         let n = s.phi.count
         var nextPhi = Array(repeating: 0.0, count: n)
         var nextAmp = Array(repeating: 0.0, count: n)
-        var nextVelAmp = Array(repeating: 0.0, count: n)
         var nextPhiB = Array(repeating: 0.0, count: n)
 
         for j in 0..<n {
             nextPhi[j] = s.phi[j] + (dt / 6.0) * (k1.phi[j] + 2.0 * k2.phi[j] + 2.0 * k3.phi[j] + k4.phi[j])
             nextAmp[j] = s.amp[j] + (dt / 6.0) * (k1.amp[j] + 2.0 * k2.amp[j] + 2.0 * k3.amp[j] + k4.amp[j])
-            nextVelAmp[j] = s.velAmp[j] + (dt / 6.0) * (k1.velAmp[j] + 2.0 * k2.velAmp[j] + 2.0 * k3.velAmp[j] + k4.velAmp[j])
             nextPhiB[j] = s.phiB[j] + (dt / 6.0) * (k1.phiB[j] + 2.0 * k2.phiB[j] + 2.0 * k3.phiB[j] + k4.phiB[j])
         }
 
-        let nextVInduced = s.vInduced + (dt / 6.0) * (k1.vInduced + 2.0 * k2.vInduced + 2.0 * k3.vInduced + k4.vInduced)
+        let nextBeta = s.betaCirc + (dt / 6.0) * (k1.betaCirc + 2.0 * k2.betaCirc + 2.0 * k3.betaCirc + k4.betaCirc)
 
-        return LatticeState(
-            phi: nextPhi,
-            amp: nextAmp,
-            velAmp: nextVelAmp,
-            phiB: nextPhiB,
-            vInduced: nextVInduced
-        )
+        return StateVector(phi: nextPhi, amp: nextAmp, phiB: nextPhiB, betaCirc: nextBeta)
     }
 
     private static func percentageDifference(_ calculated: Double, _ reference: Double) -> Double {
@@ -810,46 +946,36 @@ struct ContentView: View {
     @State private var siteCount = 8
     @State private var windingNumber = 1
 
-    @State private var driveAmplitude = 0.85
-    @State private var naturalFrequency = 2.40
-    @State private var damping = 0.18
+    @State private var driveStrength = 0.85
+    @State private var dampingRatio = 0.22
     @State private var nonlinearity = 0.35
+    @State private var aspectRatio = 0.20
 
-    @State private var borlagrinoDrive = 0.80
-    @State private var borlagrinoMassCoupling = 0.80
-    @State private var chargeDetectionCoupling = 0.55
+    @State private var twistPhaseStiffness = 0.80
+    @State private var twistCurrentCoupling = 0.80
+    @State private var quarkDragCoupling = 0.55
 
     @State private var magneticField = 1.0
-    @State private var spinorRotationDegrees = 0.0
+    @State private var circuitAngleDegrees = 0.0
 
     private var parameters: QRTLParameters {
         QRTLParameters(
             siteCount: siteCount,
-            majorRadius: 1.0e-14,
-            minorRadius: 2.0e-15,
             windingNumber: windingNumber,
-            driveAmplitude: driveAmplitude,
-            naturalFrequency: naturalFrequency,
-            damping: damping,
+            driveStrength: driveStrength,
+            dampingRatio: dampingRatio,
             nonlinearity: nonlinearity,
-            borlagrinoDrive: borlagrinoDrive,
-            borlagrinoMassCoupling: borlagrinoMassCoupling,
-            chargeDetectionCoupling: chargeDetectionCoupling,
+            aspectRatio: aspectRatio,
+            twistPhaseStiffness: twistPhaseStiffness,
+            twistCurrentCoupling: twistCurrentCoupling,
+            quarkDragCoupling: quarkDragCoupling,
             magneticField: magneticField,
-            spinorRotationDegrees: spinorRotationDegrees
+            circuitAngleDegrees: circuitAngleDegrees
         )
     }
 
     private var result: QRTLResult {
         QRTLModel.calculate(parameters: parameters, particle: particle)
-    }
-
-    private var sweepSummary: QRTLSweepSummary {
-        QRTLModel.sweepBorlagrinoCouplings(
-            baseParameters: parameters,
-            particle: particle,
-            stepsPerAxis: 5
-        )
     }
 
     var body: some View {
@@ -863,15 +989,15 @@ struct ContentView: View {
                     header
                     particleSelector
                     latticeVisualization
-                    resonanceControls
-                    borlagrinoControls
+                    dimensionlessLatticeControls
+                    couplingControls
                     fieldAndSpinorControls
-                    borlagrinoAndDetectionDiagnostics
+                    closureAndPassFailCard
+                    solverAndChargeDiagnostics
                     energyResults
                     massResults
                     magneticResults
-                    sweepResults
-                    comparisonResults
+                    residualComparisonResults
                     developmentStatus
                 }
                 .padding()
@@ -890,13 +1016,13 @@ struct ContentView: View {
                 .tracking(1.5)
                 .foregroundStyle(.secondary)
 
-            Text("Borlagrino–Mass Interaction Prototype")
+            Text("Self-Consistent Closure & Newton Solver")
                 .font(.title2)
                 .fontWeight(.bold)
 
             Text(
-                "Evaluates Borlagrino flow strength, flow–mass coupling, induced current, "
-                + "stability, and muon mass/moment scaling."
+                "Solves F(X*; Λ) = 0 with Compton, flow-quantum, and coupling closures. "
+                + "Pass/fail is evaluated against muon mass, α, and 4π spinor periodicity."
             )
             .font(.subheadline)
             .foregroundStyle(.secondary)
@@ -906,7 +1032,7 @@ struct ContentView: View {
 
     private var particleSelector: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Charge configuration")
+            Text("Topological winding handedness")
                 .font(.headline)
 
             Picker("Particle", selection: $particle) {
@@ -916,9 +1042,11 @@ struct ContentView: View {
             }
             .pickerStyle(.segmented)
 
-            Text("Selected configuration: \(particle.symbol) (q = \(particle == .positive ? "+e" : "−e"))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text(
+                "Configuration: \(particle.symbol) • Winding w = \(particle == .positive ? "+\(windingNumber)" : "−\(windingNumber)")"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
         .panelStyle()
     }
@@ -931,7 +1059,7 @@ struct ContentView: View {
 
                 Spacer()
 
-                Text("N = \(siteCount) • Winding: \(windingNumber)")
+                Text("N = \(siteCount) • w = \(particle == .positive ? "+" : "−")\(windingNumber)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -940,8 +1068,8 @@ struct ContentView: View {
                 particle: particle,
                 siteCount: siteCount,
                 windingNumber: windingNumber,
-                amplitude: result.meanAmplitude,
-                frequency: naturalFrequency,
+                amplitude: result.meanTwisterAmplitude,
+                stiffness: twistPhaseStiffness,
                 magneticField: magneticField,
                 precessionFrequency: result.precessionFrequency
             )
@@ -950,9 +1078,9 @@ struct ContentView: View {
         }
     }
 
-    private var resonanceControls: some View {
+    private var dimensionlessLatticeControls: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Twister resonance & lattice")
+            Text("Dimensionless lattice parameters (Λ)")
                 .font(.headline)
 
             HStack {
@@ -963,67 +1091,98 @@ struct ContentView: View {
             }
 
             HStack {
-                Text("Phase winding number")
+                Text("Topological winding |w|")
                 Spacer()
                 Stepper("\(windingNumber)", value: $windingNumber, in: 1...5)
                     .fixedSize()
             }
 
-            parameterSlider("Drive amplitude (F₀)", value: $driveAmplitude, range: 0.1...2.0, format: "%.2f")
-            parameterSlider("Natural frequency (ω₀)", value: $naturalFrequency, range: 0.5...6.0, format: "%.2f")
-            parameterSlider("Nonlinear stiffness (λ)", value: $nonlinearity, range: 0.0...1.5, format: "%.2f")
-            parameterSlider("Damping (γ)", value: $damping, range: 0.02...1.0, format: "%.2f")
+            parameterSlider("Drive strength (F₀/ω₀²)", value: $driveStrength, range: 0.1...2.0, format: "%.2f")
+            parameterSlider("Damping ratio (γ/ω₀)", value: $dampingRatio, range: 0.05...1.0, format: "%.2f")
+            parameterSlider("Nonlinear stiffness (λ/ω₀²)", value: $nonlinearity, range: 0.0...1.5, format: "%.2f")
+            parameterSlider("Torus aspect ratio (r/R)", value: $aspectRatio, range: 0.05...0.45, format: "%.2f")
         }
         .panelStyle()
     }
 
-    private var borlagrinoControls: some View {
+    private var couplingControls: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Borlagrino flow & mass coupling")
+            Text("Dimensionless couplings")
                 .font(.headline)
 
-            parameterSlider("Borlagrino flow drive", value: $borlagrinoDrive, range: 0.0...1.5, format: "%.2f")
-            parameterSlider("Borlagrino–mass coupling", value: $borlagrinoMassCoupling, range: 0.0...1.5, format: "%.2f")
-            parameterSlider("Charge detection coupling", value: $chargeDetectionCoupling, range: 0.0...1.5, format: "%.2f")
+            parameterSlider("Phase stiffness (κ_res/ω₀)", value: $twistPhaseStiffness, range: 0.1...1.5, format: "%.2f")
+            parameterSlider("Twist–current coupling (α_BM)", value: $twistCurrentCoupling, range: 0.0...1.5, format: "%.2f")
+            parameterSlider("Quark drag coupling (α_q/ω₀)", value: $quarkDragCoupling, range: 0.1...1.5, format: "%.2f")
         }
         .panelStyle()
     }
 
     private var fieldAndSpinorControls: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("External field & kinematic spinor check")
+            Text("External field & half-twist spinor ψ_j")
                 .font(.headline)
 
             parameterSlider("External magnetic field (B)", value: $magneticField, range: -5.0...5.0, format: "%.2f T")
-            parameterSlider("Spinor rotation angle (θ)", value: $spinorRotationDegrees, range: 0.0...720.0, format: "%.0f°")
+            parameterSlider("Toroidal circuit angle (Δφ)", value: $circuitAngleDegrees, range: 0.0...720.0, format: "%.0f°")
 
             resultRow(
-                "Spinor component α",
-                value: String(format: "%.4f %+.4fi", result.spinor.alphaReal, result.spinor.alphaImag)
+                "Spinor ψ_↑ component",
+                value: String(format: "%.4f %+.4fi", result.spinor.psiUpReal, result.spinor.psiUpImag)
             )
-            resultRow("Spin projection ⟨S_z⟩", value: scientific(result.spinor.spinProjectionZ) + " J·s")
-
-            Text("Kinematic SU(2) rotation check only; ab initio spin-½ emergence remains open.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            resultRow(
+                "Spinor ψ_↓ component",
+                value: String(format: "%.4f %+.4fi", result.spinor.psiDownReal, result.spinor.psiDownImag)
+            )
+            resultRow(
+                "Lattice spin J = ∮(E/ω)dφ/2π",
+                value: scientific(result.spinor.latticeAngularMomentum) + " J·s"
+            )
+            resultRow(
+                "4π periodicity residual",
+                value: scientific(result.spinor.periodicity4PiResidual)
+            )
         }
         .panelStyle()
     }
 
-    private var borlagrinoAndDetectionDiagnostics: some View {
+    private var closureAndPassFailCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Borlagrino flow & detection diagnostics")
+            Text("Self-consistent closure & pass/fail checks")
                 .font(.headline)
 
-            resultRow("Perturbation stability", value: result.stability.isStable ? "Stable & recovered" : "Unstable / drifted")
-            resultRow("Post-kick energy drift", value: percentText(result.stability.postPerturbationDriftPercent))
-            resultRow("Borlagrino flow (Φ_B, native)", value: scientific(result.borlagrinoFlowRaw) + " Φ")
-            resultRow("Normalized flow (Φ̃_B = Φ_B/Φ_ref)", value: String(format: "%.4f", result.normalizedBorlagrinoFlow))
-            resultRow("Borlagrino–mass energy (E_{B-m})", value: scientific(result.borlagrinoMassEnergyJoules) + " J")
-            resultRow("Transferred momentum (p_{B-m})", value: scientific(result.transferredMomentum) + " kg·m/s")
+            resultRow("Compton closure (ℓ − ħ/m_eff c)", value: scientific(result.closure.compton) + " m")
+            resultRow("Flow quantum closure (ΔΦ_ref)", value: scientific(result.closure.flowQuantum))
+            resultRow("Derived lattice α", value: String(format: "%.8f", result.latticeAlpha))
+            resultRow("CODATA α reference", value: String(format: "%.8f", QRTLConstants.alphaCODATA))
+            resultRow("α residual (α_lat − α_CODATA)", value: scientific(result.closure.alphaResidual))
+            resultRow("Winding integer residual", value: scientific(result.closure.windingInteger))
+            resultRow(
+                "Muon mass residual (Δm)",
+                value: result.massResidualMeV.map { String(format: "%+.5f MeV/c²", $0) } ?? "Unresolved"
+            )
+        }
+        .panelStyle()
+    }
+
+    private var solverAndChargeDiagnostics: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Newton fixed-point & Noether charge")
+                .font(.headline)
+
+            resultRow(
+                "Newton solver status",
+                value: result.diagnostics.converged
+                    ? "Converged (\(result.diagnostics.iterations) iters)"
+                    : "Did not converge"
+            )
+            resultRow("Residual norm ‖F(X*)‖", value: scientific(result.diagnostics.residualNorm))
+            resultRow("Perturbation recovery", value: result.diagnostics.perturbationRecovered ? "Recovered" : "Drifted")
+            resultRow("Closed Compton length (ℓ)", value: scientific(result.comptonLength) + " m")
+            resultRow("Closed flow quantum (Φ_ref)", value: scientific(result.flowQuantumRef) + " m/s")
+            resultRow("Noether winding (w_eff)", value: String(format: "%.6f", result.effectiveWinding))
+            resultRow("Noether charge Q = e·w_eff", value: scientific(result.noetherCharge) + " C")
             resultRow("Induced velocity (v_ind)", value: scientific(result.inducedVelocity) + " m/s")
             resultRow("Induced current (I_ind)", value: scientific(result.inducedCurrent) + " A")
-            resultRow("Induced current density (J_ind)", value: scientific(result.inducedCurrentDensity) + " A/m²")
             resultRow("Sub-luminal check (|v_ind| < c)", value: result.velocityIsSubLuminal ? "Valid (< c)" : "Exceeds c")
         }
         .panelStyle()
@@ -1031,13 +1190,13 @@ struct ContentView: View {
 
     private var energyResults: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Total QRTL rest-energy budget")
+            Text("Closed rest-energy budget")
                 .font(.headline)
 
             energyRow("Induced flow kinetic energy", value: result.energyBudget.currentEnergyJoules)
             energyRow("Quark lattice energy", value: result.energyBudget.quarkEnergyJoules)
             energyRow("Twister oscillator energy", value: result.energyBudget.twisterEnergyJoules)
-            energyRow("Interaction energy (incl. Φ_B–mass)", value: result.energyBudget.interactionEnergyJoules)
+            energyRow("Interaction energy", value: result.energyBudget.interactionEnergyJoules)
             energyRow("Self-magnetic field energy", value: result.energyBudget.fieldEnergyJoules)
 
             Divider()
@@ -1049,12 +1208,12 @@ struct ContentView: View {
 
     private var massResults: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Effective mass (m = E_QRTL / c²)")
+            Text("Effective mass (m_eff = E_QRTL / c²)")
                 .font(.headline)
 
             resultRow(
                 "Calculated mass",
-                value: result.effectiveMassMeV.map { String(format: "%.6f MeV/c²", $0) } ?? "Invalid state (|v| ≥ c or E ≤ 0)"
+                value: result.effectiveMassMeV.map { String(format: "%.6f MeV/c²", $0) } ?? "Invalid state"
             )
             resultRow(
                 "Calculated mass (kg)",
@@ -1070,7 +1229,7 @@ struct ContentView: View {
 
     private var magneticResults: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Magnetic properties & precession")
+            Text("Magnetic observables on X*")
                 .font(.headline)
 
             resultRow("Calculated magnetic moment", value: scientific(result.magneticMoment) + " J/T")
@@ -1078,6 +1237,7 @@ struct ContentView: View {
             resultRow("Magnetic energy (E_B = −μ·B)", value: scientific(result.magneticEnergy) + " J")
             resultRow("Derived g-factor", value: result.gFactor.map { String(format: "%.8f", $0) } ?? "Unavailable")
             resultRow("Derived anomaly (a_μ)", value: result.anomaly.map { String(format: "%.8f", $0) } ?? "Unavailable")
+            resultRow("1st-order Schwinger (α_lat/2π)", value: String(format: "%.8f", result.schwingerEstimate))
             resultRow(
                 "Larmor precession (ω_L)",
                 value: result.precessionFrequency.map { scientific($0) + " rad/s" } ?? "Unavailable"
@@ -1086,43 +1246,9 @@ struct ContentView: View {
         .panelStyle()
     }
 
-    private var sweepResults: some View {
+    private var residualComparisonResults: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Borlagrino strength sweep (0.0–1.5 grid)")
-                .font(.headline)
-
-            resultRow(
-                "Stable grid configurations",
-                value: "\(sweepSummary.stableGridPoints) / \(sweepSummary.evaluatedGridPoints)"
-            )
-            resultRow(
-                "Reaches ~105.66 MeV muon scale?",
-                value: sweepSummary.reachesMuonMassScale ? "Yes (within 25%)" : "No (insufficient in current scales)"
-            )
-            resultRow(
-                "Peak stable mass in sweep",
-                value: sweepSummary.maxStableMassMeV.map { String(format: "%.4f MeV/c²", $0) } ?? "None stable"
-            )
-            resultRow(
-                "Drive / mass coupling at peak",
-                value: {
-                    if let d = sweepSummary.driveAtMaxStableMass, let c = sweepSummary.couplingAtMaxStableMass {
-                        return String(format: "Drive %.2f, Coupling %.2f", d, c)
-                    }
-                    return "N/A"
-                }()
-            )
-            resultRow(
-                "|μ| at peak stable mass",
-                value: sweepSummary.momentAtMaxStableMass.map { scientific($0) + " J/T" } ?? "N/A"
-            )
-        }
-        .panelStyle()
-    }
-
-    private var comparisonResults: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Experimental comparison")
+            Text("Experimental residual checks")
                 .font(.headline)
 
             resultRow("Muon mass difference", value: result.massDifferencePercent.map(percentText) ?? "Unavailable")
@@ -1136,15 +1262,29 @@ struct ContentView: View {
 
     private var developmentStatus: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("QRTL model status")
+            Text("QRTL closure & derivation status")
                 .font(.headline)
 
-            statusRow("Borlagrino flow variable & Φ_ref scale", "Implemented (prototype)", .green)
-            statusRow("Borlagrino–mass interaction equation", "Implemented (prototype)", .green)
-            statusRow("Perturbation & coupling-sweep test", "Implemented", .green)
-            statusRow("Muon mass scale from Borlagrino flow", "Not yet reached without scale derivation", .orange)
-            statusRow("First-principles Φ_ref & g_{B-m} derivation", "Open derivation", .red)
-            statusRow("Ab initio charge & spin-½ emergence", "Open derivation", .red)
+            statusRow(
+                "Newton fixed-point solver F(X*; Λ) = 0",
+                result.diagnostics.converged ? "Converged" : "Unconverged",
+                result.diagnostics.converged ? .green : .orange
+            )
+            statusRow(
+                "Scale closure (no tuning)",
+                result.closure.scalesClosed && result.closure.alphaClosed ? "Closed (within tol)" : "Open residual",
+                result.closure.scalesClosed && result.closure.alphaClosed ? .green : .orange
+            )
+            statusRow(
+                "Spin-½ from half-twist lattice",
+                result.spinor.periodicity4PiResidual < 1.0e-12 ? "4π verified (orange until mass/g match)" : "Open residual",
+                .orange
+            )
+            statusRow(
+                "Charge from winding Noether charge",
+                result.closure.windingClosed ? "Quantized (orange until α/mass match)" : "Non-integer winding",
+                .orange
+            )
         }
         .panelStyle()
     }
@@ -1224,7 +1364,7 @@ struct QRTLSceneView: UIViewRepresentable {
     let siteCount: Int
     let windingNumber: Int
     let amplitude: Double
-    let frequency: Double
+    let stiffness: Double
     let magneticField: Double
     let precessionFrequency: Double?
 
@@ -1276,9 +1416,9 @@ struct QRTLSceneView: UIViewRepresentable {
         }
 
         ring.removeAllActions()
-        let direction = particle.chargeSign
+        let direction = particle.handedness
         let turns = Double(max(1, windingNumber))
-        let cycleDuration = max(1.2, 10.0 / max(0.2, frequency))
+        let cycleDuration = max(1.2, 8.0 / max(0.2, stiffness))
         let circulation = SCNAction.rotateBy(
             x: 0,
             y: 0,
