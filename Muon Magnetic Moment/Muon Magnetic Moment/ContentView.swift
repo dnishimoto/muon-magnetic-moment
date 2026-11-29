@@ -51,7 +51,8 @@ import SceneKit
 
     A 2π circuit shifts φ_j -> φ_j + 2π => ψ_j -> -ψ_j (Berry phase π).
     Returning to ψ_j requires 4π.
-    Lattice angular momentum: J_spin = ∮ (E / ω) dφ / (2π) = ħ / 2.
+    Status: NOT derived. The code uses half angles, assigns the Berry phase,
+    and sets J = (ħ/2) tanh((E/ω)/(ħ/2)) = (ħ/2) tanh(2).
 
  ---------------------------------------------------------------------------
  4. MAGNETIC OBSERVABLES & EXPERIMENTAL RESIDUALS
@@ -1002,6 +1003,7 @@ struct ContentView: View {
                     header
                     massResults
                     magneticResults
+                    spinStatusPanel
                     particleSelector
                     latticeVisualization
                     dimensionlessLatticeControls
@@ -1071,6 +1073,8 @@ struct ContentView: View {
                 )
             }
 
+            spinStatusBanner(r)
+
             Text("Moment = g·e·ħ/(4m) using the model mass and assumed g = 2(1 + α/2π). It mainly follows the mass and is not a separate test. The energy scale uses the electron mass and α.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -1080,6 +1084,61 @@ struct ContentView: View {
         .padding(.vertical, 10)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
+    }
+
+    // MARK: - Spin-½ Status
+
+    // The verdict is fixed because the current spin code builds in each spin-½
+    // property, so no lattice result could change it. Replace this with a real
+    // test once spin follows from the lattice equations.
+    private func spinStatusBanner(_ r: QRTLResult) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.red)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Spin-½: NOT OBTAINED from the lattice")
+                    .font(.caption)
+                    .fontWeight(.bold)
+                Text(String(format: "Formula value J = %.2f%% of ħ/2", spinPercentOfHalfHbar(r)))
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.red.opacity(0.10))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func spinPercentOfHalfHbar(_ r: QRTLResult) -> Double {
+        r.spinor.latticeAngularMomentum / (0.5 * QRTLConstants.hbar) * 100.0
+    }
+
+    private var spinStatusPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Was spin-½ obtained?")
+                .font(.headline)
+
+            statusRow("Derived from the lattice", "No", .red)
+            statusRow("Sign flip after 360°", "Built in: half angles", .orange)
+            statusRow("Return after 720°", "Built in: cos(2π) − 1", .orange)
+            statusRow("Berry phase π", "Assigned", .orange)
+            statusRow(
+                "Spin size J",
+                String(format: "Formula: %.2f%% of ħ/2", spinPercentOfHalfHbar(result)),
+                .orange
+            )
+
+            Text("J = (ħ/2)·tanh((E/ω)/(ħ/2)). Because ω = mc²/ħ, E/ω equals ħ, so J = (ħ/2)·tanh(2) for any valid mass. The lattice settings cannot change it. A spin-½ result needs states and rotation behavior that follow from the lattice equations without these being inserted.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .panelStyle()
     }
 
     private func keyIndicatorCard(
@@ -1167,7 +1226,7 @@ struct ContentView: View {
 
             Text(
                 "Solves F(X*; Λ) = 0 with Compton, flow-quantum, and coupling closures. "
-                + "Pass/fail is evaluated against muon mass, α, and 4π spinor periodicity."
+                + "Checks compare muon mass and α. Spin-½ is not yet derived from the lattice."
             )
             .font(.subheadline)
             .foregroundStyle(.secondary)
@@ -1279,11 +1338,11 @@ struct ContentView: View {
                 value: String(format: "%.4f %+.4fi", result.spinor.psiDownReal, result.spinor.psiDownImag)
             )
             resultRow(
-                "Lattice spin J = ∮(E/ω)dφ/2π",
+                "Spin J (set by formula)",
                 value: scientific(result.spinor.latticeAngularMomentum) + " J·s"
             )
             resultRow(
-                "4π periodicity residual",
+                "4π residual (built in, not a test)",
                 value: scientific(result.spinor.periodicity4PiResidual)
             )
         }
@@ -1423,8 +1482,8 @@ struct ContentView: View {
             )
             statusRow(
                 "Spin-½ from half-twist lattice",
-                result.spinor.periodicity4PiResidual < 1.0e-12 ? "4π verified (orange until mass/g match)" : "Open residual",
-                .orange
+                "Not obtained",
+                .red
             )
             statusRow(
                 "Charge from winding Noether charge",
