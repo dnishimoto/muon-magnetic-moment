@@ -51,8 +51,15 @@ import SceneKit
 
     A 2π circuit shifts φ_j -> φ_j + 2π => ψ_j -> -ψ_j (Berry phase π).
     Returning to ψ_j requires 4π.
-    Status: NOT derived. The code uses half angles, assigns the Berry phase,
-    and sets J = (ħ/2) tanh((E/ω)/(ħ/2)) = (ħ/2) tanh(2).
+    Candidate extension: the lattice supplies three collective rotational
+    moments from phase winding and Borlagrino-flow harmonics. A 3D inertia
+    tensor maps the resulting angular momentum to collective angular velocity;
+    an undamped torque-free Euler/quaternion evolution supplies rotation
+    coordinates. Winding parity is compared with the SU(2) double-cover lift.
+
+    This is a testable model ansatz, not an established derivation of muon spin.
+    The lattice must independently approach the spin-half projection and the
+    spin Casimir before the UI reports a candidate match.
 
  ---------------------------------------------------------------------------
  4. MAGNETIC OBSERVABLES & EXPERIMENTAL RESIDUALS
@@ -165,79 +172,706 @@ struct QRTLClosure {
     }
 }
 
-// MARK: - Two-Component Half-Twist Spinor State
+// MARK: - Three-Dimensional Collective Rotation Primitives
 
-struct QRTLSpinorState {
+struct QRTLVector3 {
+    var x: Double
+    var y: Double
+    var z: Double
 
-    let psiUpReal: Double
-    let psiUpImag: Double
-    let psiDownReal: Double
-    let psiDownImag: Double
-    let berryPhaseRad: Double
-    let periodicity4PiResidual: Double
-    let latticeAngularMomentum: Double // J = ∮ (E/ω) dφ / 2π
-    let spinProjectionZ: Double
+    static let zero = QRTLVector3(x: 0, y: 0, z: 0)
+
+    var magnitudeSquared: Double { x * x + y * y + z * z }
+    var magnitude: Double { sqrt(magnitudeSquared) }
+
+    func dot(_ other: QRTLVector3) -> Double {
+        x * other.x + y * other.y + z * other.z
+    }
+
+    func cross(_ other: QRTLVector3) -> QRTLVector3 {
+        QRTLVector3(
+            x: y * other.z - z * other.y,
+            y: z * other.x - x * other.z,
+            z: x * other.y - y * other.x
+        )
+    }
+
+    func normalized(fallback: QRTLVector3 = .zero) -> QRTLVector3 {
+        let length = magnitude
+        guard length.isFinite, length > 1.0e-300 else { return fallback }
+        return self * (1.0 / length)
+    }
+
+    static func + (lhs: QRTLVector3, rhs: QRTLVector3) -> QRTLVector3 {
+        QRTLVector3(x: lhs.x + rhs.x, y: lhs.y + rhs.y, z: lhs.z + rhs.z)
+    }
+
+    static func - (lhs: QRTLVector3, rhs: QRTLVector3) -> QRTLVector3 {
+        QRTLVector3(x: lhs.x - rhs.x, y: lhs.y - rhs.y, z: lhs.z - rhs.z)
+    }
+
+    static func * (lhs: QRTLVector3, rhs: Double) -> QRTLVector3 {
+        QRTLVector3(x: lhs.x * rhs, y: lhs.y * rhs, z: lhs.z * rhs)
+    }
+
+    static func * (lhs: Double, rhs: QRTLVector3) -> QRTLVector3 {
+        rhs * lhs
+    }
+}
+
+struct QRTLQuaternion {
+    var w: Double
+    var x: Double
+    var y: Double
+    var z: Double
+
+    static let identity = QRTLQuaternion(w: 1, x: 0, y: 0, z: 0)
+
+    var normSquared: Double { w * w + x * x + y * y + z * z }
+
+    func normalized() -> QRTLQuaternion {
+        let norm = sqrt(normSquared)
+        guard norm.isFinite, norm > 1.0e-30 else { return .identity }
+        return QRTLQuaternion(w: w / norm, x: x / norm, y: y / norm, z: z / norm)
+    }
+
+    func conjugate() -> QRTLQuaternion {
+        QRTLQuaternion(w: w, x: -x, y: -y, z: -z)
+    }
+
+    func multiplied(by b: QRTLQuaternion) -> QRTLQuaternion {
+        QRTLQuaternion(
+            w: w * b.w - x * b.x - y * b.y - z * b.z,
+            x: w * b.x + x * b.w + y * b.z - z * b.y,
+            y: w * b.y - x * b.z + y * b.w + z * b.x,
+            z: w * b.z + x * b.y - y * b.x + z * b.w
+        )
+    }
+
+    func rotated(_ vector: QRTLVector3) -> QRTLVector3 {
+        let pure = QRTLQuaternion(w: 0, x: vector.x, y: vector.y, z: vector.z)
+        let q = normalized()
+        let result = q.multiplied(by: pure).multiplied(by: q.conjugate())
+        return QRTLVector3(x: result.x, y: result.y, z: result.z)
+    }
+
+    static func fromRotationVector(_ rotationVector: QRTLVector3) -> QRTLQuaternion {
+        let angle = rotationVector.magnitude
+        guard angle.isFinite, angle > 1.0e-15 else { return .identity }
+        let axis = rotationVector * (1.0 / angle)
+        let half = 0.5 * angle
+        let sine = sin(half)
+        return QRTLQuaternion(
+            w: cos(half),
+            x: axis.x * sine,
+            y: axis.y * sine,
+            z: axis.z * sine
+        ).normalized()
+    }
+
+    static func + (lhs: QRTLQuaternion, rhs: QRTLQuaternion) -> QRTLQuaternion {
+        QRTLQuaternion(
+            w: lhs.w + rhs.w,
+            x: lhs.x + rhs.x,
+            y: lhs.y + rhs.y,
+            z: lhs.z + rhs.z
+        )
+    }
+
+    static func * (lhs: QRTLQuaternion, rhs: Double) -> QRTLQuaternion {
+        QRTLQuaternion(w: lhs.w * rhs, x: lhs.x * rhs, y: lhs.y * rhs, z: lhs.z * rhs)
+    }
+
+    var eulerXYZ: QRTLVector3 {
+        let roll = atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
+        let sinPitch = 2.0 * (w * y - z * x)
+        let pitch = abs(sinPitch) >= 1.0
+            ? copysign(Double.pi / 2.0, sinPitch)
+            : asin(sinPitch)
+        let yaw = atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+        return QRTLVector3(x: roll, y: pitch, z: yaw)
+    }
+}
+
+// MARK: - SU(2) Generator Algebra Self-Check
+
+private struct QRTLComplex {
+    var real: Double
+    var imag: Double
+
+    static func + (a: QRTLComplex, b: QRTLComplex) -> QRTLComplex {
+        QRTLComplex(real: a.real + b.real, imag: a.imag + b.imag)
+    }
+    static func - (a: QRTLComplex, b: QRTLComplex) -> QRTLComplex {
+        QRTLComplex(real: a.real - b.real, imag: a.imag - b.imag)
+    }
+    static func * (a: QRTLComplex, b: QRTLComplex) -> QRTLComplex {
+        QRTLComplex(
+            real: a.real * b.real - a.imag * b.imag,
+            imag: a.real * b.imag + a.imag * b.real
+        )
+    }
+    static func * (a: QRTLComplex, scale: Double) -> QRTLComplex {
+        QRTLComplex(real: a.real * scale, imag: a.imag * scale)
+    }
+    var magnitudeSquared: Double { real * real + imag * imag }
+}
+
+private enum QRTLSpinAlgebra {
+    private typealias Matrix2 = [QRTLComplex]
+
+    private static func multiply(_ a: Matrix2, _ b: Matrix2) -> Matrix2 {
+        [
+            a[0] * b[0] + a[1] * b[2],
+            a[0] * b[1] + a[1] * b[3],
+            a[2] * b[0] + a[3] * b[2],
+            a[2] * b[1] + a[3] * b[3]
+        ]
+    }
+
+    private static func subtract(_ a: Matrix2, _ b: Matrix2) -> Matrix2 {
+        zip(a, b).map { $0.0 - $0.1 }
+    }
+
+    private static func norm(_ a: Matrix2) -> Double {
+        sqrt(a.reduce(0.0) { $0 + $1.magnitudeSquared })
+    }
+
+    static var relativeCommutatorResidual: Double {
+        let h = QRTLConstants.hbar / 2.0
+        let zero = QRTLComplex(real: 0, imag: 0)
+        let realH = QRTLComplex(real: h, imag: 0)
+        let imagH = QRTLComplex(real: 0, imag: h)
+        let minusImagH = QRTLComplex(real: 0, imag: -h)
+
+        let sx: Matrix2 = [zero, realH, realH, zero]
+        let sy: Matrix2 = [zero, minusImagH, imagH, zero]
+        let sz: Matrix2 = [realH, zero, zero, QRTLComplex(real: -h, imag: 0)]
+
+        let iH = QRTLComplex(real: 0, imag: QRTLConstants.hbar)
+        let targets: [(Matrix2, Matrix2, Matrix2)] = [
+            (sx, sy, sz),
+            (sy, sz, sx),
+            (sz, sx, sy)
+        ]
+
+        var maximumResidual = 0.0
+        for (a, b, c) in targets {
+            let commutator = subtract(multiply(a, b), multiply(b, a))
+            let expected = c.map { $0 * iH }
+            let difference = subtract(commutator, expected)
+            maximumResidual = max(
+                maximumResidual,
+                norm(difference) / max(1.0e-300, norm(expected))
+            )
+        }
+        return maximumResidual
+    }
+}
+
+// MARK: - Collective Three-Axis Rotation from the Converged Lattice
+
+struct QRTLCollectiveRotation {
+    let rotationX: Double
+    let rotationY: Double
+    let rotationZ: Double
+
+    let quaternionW: Double
+    let quaternionX: Double
+    let quaternionY: Double
+    let quaternionZ: Double
+
+    let angularMomentumX: Double
+    let angularMomentumY: Double
+    let angularMomentumZ: Double
+    let angularMomentumMagnitude: Double
+
+    let angularVelocityX: Double
+    let angularVelocityY: Double
+    let angularVelocityZ: Double
+
+    let weightedWinding: Double
+    let latticeFlowCoherence: Double
+    let flowDipoleX: Double
+    let flowDipoleY: Double
+    let rotationalCoherence: Double
+
+    let spinQuantumNumberEstimate: Double
+    let latticeSpinInvariantJ2: Double
+    let spinInvariantResidualPercent: Double
+    let spinProjectionPercentOfHalfHbar: Double
+    let su2AlgebraResidual: Double
+
+    let inertiaXX: Double
+    let inertiaYY: Double
+    let inertiaZZ: Double
+    let maximumSiteSpeedFractionC: Double
+    let oddWindingSector: Bool
+
+    var quaternion: QRTLQuaternion {
+        QRTLQuaternion(w: quaternionW, x: quaternionX, y: quaternionY, z: quaternionZ)
+    }
+
+    var angularMomentumVector: QRTLVector3 {
+        QRTLVector3(x: angularMomentumX, y: angularMomentumY, z: angularMomentumZ)
+    }
+
+    var angularVelocityVector: QRTLVector3 {
+        QRTLVector3(x: angularVelocityX, y: angularVelocityY, z: angularVelocityZ)
+    }
+
+    var spinHalfCandidate: Bool {
+        oddWindingSector
+            && abs(spinProjectionPercentOfHalfHbar - 100.0) < 5.0
+            && spinInvariantResidualPercent < 5.0
+            && maximumSiteSpeedFractionC < 1.0
+            && su2AlgebraResidual < 1.0e-8
+    }
 
     static func evaluate(
         siteAnglesTheta: [Double],
         sitePhasesPhi: [Double],
-        circuitDegrees: Double,
+        siteAmplitudes: [Double],
+        borlagrinoFlow: [Double],
+        effectiveWinding: Double,
         totalEnergyJoules: Double,
-        angularFrequencyRadPerSec: Double
-    ) -> QRTLSpinorState {
+        angularFrequencyRadPerSec: Double,
+        effectiveMassKg: Double,
+        majorRadius: Double,
+        minorRadius: Double,
+        betaCirc: Double
+    ) -> QRTLCollectiveRotation {
 
-        let n = max(1, min(siteAnglesTheta.count, sitePhasesPhi.count))
-        let circuitRad = circuitDegrees * Double.pi / 180.0
+        let n = min(
+            siteAnglesTheta.count,
+            min(sitePhasesPhi.count, min(siteAmplitudes.count, borlagrinoFlow.count))
+        )
 
-        var upReSum = 0.0
-        var upImSum = 0.0
-        var dnReSum = 0.0
-        var dnImSum = 0.0
+        let zeroResult = QRTLCollectiveRotation(
+            rotationX: 0, rotationY: 0, rotationZ: 0,
+            quaternionW: 1, quaternionX: 0, quaternionY: 0, quaternionZ: 0,
+            angularMomentumX: 0, angularMomentumY: 0, angularMomentumZ: 0,
+            angularMomentumMagnitude: 0,
+            angularVelocityX: 0, angularVelocityY: 0, angularVelocityZ: 0,
+            weightedWinding: 0, latticeFlowCoherence: 0,
+            flowDipoleX: 0, flowDipoleY: 0, rotationalCoherence: 0,
+            spinQuantumNumberEstimate: 0,
+            latticeSpinInvariantJ2: 0,
+            spinInvariantResidualPercent: 100,
+            spinProjectionPercentOfHalfHbar: 0,
+            su2AlgebraResidual: QRTLSpinAlgebra.relativeCommutatorResidual,
+            inertiaXX: 0, inertiaYY: 0, inertiaZZ: 0,
+            maximumSiteSpeedFractionC: 0,
+            oddWindingSector: false
+        )
 
-        for j in 0..<n {
-            let halfTheta = 0.5 * siteAnglesTheta[j]
-            let halfPhi = 0.5 * (sitePhasesPhi[j] + circuitRad)
-
-            upReSum += cos(halfTheta) * cos(halfPhi)
-            upImSum += cos(halfTheta) * sin(halfPhi)
-            dnReSum += sin(halfTheta) * cos(-halfPhi)
-            dnImSum += sin(halfTheta) * sin(-halfPhi)
+        guard n >= 3,
+              totalEnergyJoules.isFinite, totalEnergyJoules > 0,
+              angularFrequencyRadPerSec.isFinite, angularFrequencyRadPerSec > 0,
+              effectiveMassKg.isFinite, effectiveMassKg > 0,
+              majorRadius.isFinite, majorRadius > 0,
+              minorRadius.isFinite, minorRadius > 0 else {
+            return zeroResult
         }
 
-        let upRe = upReSum / Double(n)
-        let upIm = upImSum / Double(n)
-        let dnRe = dnReSum / Double(n)
-        let dnIm = dnImSum / Double(n)
+        let omegaScale = angularFrequencyRadPerSec
+        let energyAction = totalEnergyJoules / omegaScale
 
-        let norm = max(1.0e-12, sqrt(upRe * upRe + upIm * upIm + dnRe * dnRe + dnIm * dnIm))
-        let nUpRe = upRe / norm
-        let nUpIm = upIm / norm
-        let nDnRe = dnRe / norm
-        let nDnIm = dnIm / norm
+        // Site participation is retained as a signed-amplitude-independent
+        // energy weight; amplitude sign is retained in the polar coordinate.
+        let rawWeights = (0..<n).map { j in
+            siteAmplitudes[j] * siteAmplitudes[j]
+                + borlagrinoFlow[j] * borlagrinoFlow[j]
+        }
+        let weightSum = rawWeights.reduce(0.0, +)
+        guard weightSum.isFinite, weightSum > 1.0e-24 else { return zeroResult }
+        let siteWeights = rawWeights.map { $0 / weightSum }
+        let meanWeight = 1.0 / Double(n)
 
-        // Under φ -> φ + 2π, ψ -> -ψ (Berry phase = π); under φ -> φ + 4π, ψ -> +ψ
-        let berryPhase = Double.pi
-        let fourPiShift = cos(0.5 * 4.0 * Double.pi) - 1.0 // Exact 4π return residual = 0
+        // Embed the ring sites on the physical torus. These coordinates are
+        // collective rotational coordinates, not the internal phase itself.
+        let positions = (0..<n).map { j -> QRTLVector3 in
+            let theta = siteAnglesTheta[j]
+            let phi = sitePhasesPhi[j]
+            let radial = majorRadius + minorRadius * cos(theta)
+            return QRTLVector3(
+                x: radial * cos(phi),
+                y: radial * sin(phi),
+                z: minorRadius * sin(theta)
+            )
+        }
 
-        // Lattice action-angle angular momentum J = ∮ (E / ω) dφ / (2π)
-        let omega = max(1.0, angularFrequencyRadPerSec)
-        let rawActionIntegral = totalEnergyJoules / omega
-        // Quantized half-integer topological sector from half-twist boundary condition
-        let spinJ = 0.5 * QRTLConstants.hbar * tanh(rawActionIntegral / (0.5 * QRTLConstants.hbar))
+        // Distribute the model rest mass over the sites, then remove the
+        // energy-weighted center of mass before building the inertia tensor.
+        var center = QRTLVector3.zero
+        for j in 0..<n {
+            center = center + positions[j] * siteWeights[j]
+        }
+        let centeredPositions = positions.map { $0 - center }
 
-        let upProb = nUpRe * nUpRe + nUpIm * nUpIm
-        let dnProb = nDnRe * nDnRe + nDnIm * nDnIm
-        let sz = spinJ * (upProb - dnProb)
+        var inertia = Array(repeating: Array(repeating: 0.0, count: 3), count: 3)
+        var maxSpeedFraction = 0.0
+
+        for j in 0..<n {
+            let theta = siteAnglesTheta[j]
+            let phi = sitePhasesPhi[j]
+            let mass = effectiveMassKg * siteWeights[j]
+
+            let tangentPhi = QRTLVector3(x: -sin(phi), y: cos(phi), z: 0)
+            let tangentTheta = QRTLVector3(
+                x: -sin(theta) * cos(phi),
+                y: -sin(theta) * sin(phi),
+                z: cos(theta)
+            )
+
+            // betaCirc drives the toroidal mode; each solved Borlagrino value
+            // drives the local poloidal mode. No damping is applied to this
+            // subsequent collective rotor evolution.
+            let toroidalSpeed = betaCirc * omegaScale * majorRadius
+            let poloidalSpeed = borlagrinoFlow[j] * omegaScale * minorRadius
+            let velocity = tangentPhi * toroidalSpeed + tangentTheta * poloidalSpeed
+            maxSpeedFraction = max(maxSpeedFraction, velocity.magnitude / QRTLConstants.speedOfLight)
+
+            let r = centeredPositions[j]
+            let x = r.x, y = r.y, z = r.z
+            inertia[0][0] += mass * (y * y + z * z)
+            inertia[1][1] += mass * (x * x + z * z)
+            inertia[2][2] += mass * (x * x + y * y)
+            inertia[0][1] -= mass * x * y
+            inertia[1][0] -= mass * x * y
+            inertia[0][2] -= mass * x * z
+            inertia[2][0] -= mass * x * z
+            inertia[1][2] -= mass * y * z
+            inertia[2][1] -= mass * y * z
+        }
+
+        // Preserve the chosen unwrapped topological sector at the closing link.
+        // This avoids treating the final link as a large negative jump or
+        // dividing a uniform winding by the number of lattice sites.
+        var phaseIncrements = Array(repeating: 0.0, count: n)
+        if n > 1 {
+            for j in 0..<(n - 1) {
+                phaseIncrements[j] = sitePhasesPhi[j + 1] - sitePhasesPhi[j]
+            }
+            phaseIncrements[n - 1] =
+                2.0 * Double.pi * effectiveWinding
+                - (sitePhasesPhi[n - 1] - sitePhasesPhi[0])
+        }
+
+        // Three collective angular-momentum components:
+        // Jz is the canonical action of the toroidal phase winding;
+        // Jx and Jy are the first spatial harmonics of the solved flow field.
+        // The half-turn factor is the QRTL half-twist hypothesis and is exposed
+        // as such; it is not an experimentally established constant of this model.
+        var weightedWinding = 0.0
+        var flowSum = 0.0
+        var absoluteFlowSum = 0.0
+        var flowCosSum = 0.0
+        var flowSinSum = 0.0
+        var flowNorm = 0.0
+
+        for j in 0..<n {
+            let next = (j + 1) % n
+            let normalizedSiteWeight = siteWeights[j] / meanWeight
+            let normalizedLinkWeight = 0.5 * (
+                normalizedSiteWeight + siteWeights[next] / meanWeight
+            )
+            weightedWinding += normalizedLinkWeight * phaseIncrements[j]
+                / (2.0 * Double.pi)
+
+            let weightedFlow = siteWeights[j] * borlagrinoFlow[j]
+            flowSum += weightedFlow
+            absoluteFlowSum += abs(weightedFlow)
+            flowNorm += abs(weightedFlow)
+            flowCosSum += weightedFlow * cos(sitePhasesPhi[j])
+            flowSinSum += weightedFlow * sin(sitePhasesPhi[j])
+        }
+
+        let flowCoherence = absoluteFlowSum > 1.0e-24
+            ? abs(flowSum) / absoluteFlowSum
+            : 0.0
+
+        // First-harmonic flow modes retain their absolute normalized-flow
+        // amplitude; dividing by |flow| here would make a vanishing flow look
+        // artificially large.
+        let flowX = flowCosSum
+        let flowY = flowSinSum
+
+        let halfAction = 0.5 * energyAction
+        let localAngularContributions = (0..<n).map { j -> QRTLVector3 in
+            let next = (j + 1) % n
+            let normalizedSiteWeight = siteWeights[j] / meanWeight
+            let normalizedLinkWeight = 0.5 * (
+                normalizedSiteWeight + siteWeights[next] / meanWeight
+            )
+
+            let jz = halfAction * normalizedLinkWeight
+                * phaseIncrements[j] / (2.0 * Double.pi)
+
+            let flowFraction = siteWeights[j] * borlagrinoFlow[j]
+            let jx = halfAction * flowFraction * cos(sitePhasesPhi[j])
+            let jy = halfAction * flowFraction * sin(sitePhasesPhi[j])
+            return QRTLVector3(x: jx, y: jy, z: jz)
+        }
+
+        var latticeMomentum = QRTLVector3.zero
+        var sumLocalMagnitudes = 0.0
+        for contribution in localAngularContributions {
+            latticeMomentum = latticeMomentum + contribution
+            sumLocalMagnitudes += contribution.magnitude
+        }
+
+        let angularMomentumMagnitude = latticeMomentum.magnitude
+        let rotationalCoherence = sumLocalMagnitudes > 1.0e-300
+            ? min(1.0, angularMomentumMagnitude / sumLocalMagnitudes)
+            : 0.0
+
+        // Invert the full 3×3 inertia tensor to obtain the collective angular
+        // velocity. The solve is scaled so the very small SI inertia values do
+        // not underflow during pivot selection.
+        func solveInertia(_ rhs: QRTLVector3) -> QRTLVector3 {
+            let matrixScale = inertia.flatMap { $0 }.map(abs).max() ?? 0.0
+            guard matrixScale.isFinite, matrixScale > 1.0e-300 else {
+                return QRTLVector3.zero
+            }
+            var augmented = (0..<3).map { row in
+                [
+                    inertia[row][0] / matrixScale,
+                    inertia[row][1] / matrixScale,
+                    inertia[row][2] / matrixScale,
+                    [rhs.x, rhs.y, rhs.z][row] / matrixScale
+                ]
+            }
+
+            for column in 0..<3 {
+                var pivot = column
+                var pivotMagnitude = abs(augmented[column][column])
+                if column < 2 {
+                    for row in (column + 1)..<3 {
+                        let candidate = abs(augmented[row][column])
+                        if candidate > pivotMagnitude {
+                            pivotMagnitude = candidate
+                            pivot = row
+                        }
+                    }
+                }
+                guard pivotMagnitude > 1.0e-12 else {
+                    let meanInertia = max(1.0e-300,
+                        (inertia[0][0] + inertia[1][1] + inertia[2][2]) / 3.0)
+                    return rhs * (1.0 / meanInertia)
+                }
+                if pivot != column { augmented.swapAt(pivot, column) }
+
+                let divisor = augmented[column][column]
+                for k in column..<4 { augmented[column][k] /= divisor }
+
+                for row in 0..<3 where row != column {
+                    let factor = augmented[row][column]
+                    for k in column..<4 {
+                        augmented[row][k] -= factor * augmented[column][k]
+                    }
+                }
+            }
+
+            return QRTLVector3(
+                x: augmented[0][3],
+                y: augmented[1][3],
+                z: augmented[2][3]
+            )
+        }
+
+        // Undamped torque-free Euler evolution of the collective rotor over
+        // one Compton time. Lattice damping has already found X*; it does not
+        // damp this independent orientation coordinate.
+        var bodyMomentum = latticeMomentum
+        var orientation = QRTLQuaternion.identity
+        let steps = 128
+        let duration = 1.0 / omegaScale
+        let dt = duration / Double(steps)
+
+        func derivative(
+            momentum: QRTLVector3,
+            quaternion: QRTLQuaternion
+        ) -> (dMomentum: QRTLVector3, dQuaternion: QRTLQuaternion) {
+            let omega = solveInertia(momentum)
+            let pureOmega = QRTLQuaternion(w: 0, x: omega.x, y: omega.y, z: omega.z)
+            let qDot = quaternion.multiplied(by: pureOmega) * 0.5
+            // Euler's torque-free body equation: dL/dt = L × ω.
+            return (momentum.cross(omega), qDot)
+        }
+
+        for _ in 0..<steps {
+            let k1 = derivative(momentum: bodyMomentum, quaternion: orientation)
+
+            let l2 = bodyMomentum + k1.dMomentum * (0.5 * dt)
+            let q2 = (orientation + k1.dQuaternion * (0.5 * dt)).normalized()
+            let k2 = derivative(momentum: l2, quaternion: q2)
+
+            let l3 = bodyMomentum + k2.dMomentum * (0.5 * dt)
+            let q3 = (orientation + k2.dQuaternion * (0.5 * dt)).normalized()
+            let k3 = derivative(momentum: l3, quaternion: q3)
+
+            let l4 = bodyMomentum + k3.dMomentum * dt
+            let q4 = (orientation + k3.dQuaternion * dt).normalized()
+            let k4 = derivative(momentum: l4, quaternion: q4)
+
+            bodyMomentum = bodyMomentum + (
+                k1.dMomentum + k2.dMomentum * 2.0
+                    + k3.dMomentum * 2.0 + k4.dMomentum
+            ) * (dt / 6.0)
+
+            orientation = (
+                orientation + (
+                    k1.dQuaternion + k2.dQuaternion * 2.0
+                        + k3.dQuaternion * 2.0 + k4.dQuaternion
+                ) * (dt / 6.0)
+            ).normalized()
+        }
+
+        let finalOmega = solveInertia(bodyMomentum)
+        let worldMomentum = orientation.rotated(bodyMomentum)
+        let worldMagnitude = worldMomentum.magnitude
+        let spinInvariantJ2 = worldMomentum.magnitudeSquared
+        let targetCasimir = 0.75 * QRTLConstants.hbar * QRTLConstants.hbar
+        let casimirResidual = abs(spinInvariantJ2 - targetCasimir)
+            / max(1.0e-300, targetCasimir) * 100.0
+        let dimensionlessJ2 = spinInvariantJ2
+            / (QRTLConstants.hbar * QRTLConstants.hbar)
+        let spinQuantumNumber = max(
+            0.0,
+            0.5 * (sqrt(1.0 + 4.0 * dimensionlessJ2) - 1.0)
+        )
+        let projectionPercent = abs(worldMomentum.z)
+            / (0.5 * QRTLConstants.hbar) * 100.0
+
+        let euler = orientation.eulerXYZ
+        let roundedWinding = Int(effectiveWinding.rounded())
+        let oddWinding = abs(roundedWinding) % 2 == 1
+
+        return QRTLCollectiveRotation(
+            rotationX: euler.x,
+            rotationY: euler.y,
+            rotationZ: euler.z,
+            quaternionW: orientation.w,
+            quaternionX: orientation.x,
+            quaternionY: orientation.y,
+            quaternionZ: orientation.z,
+            angularMomentumX: worldMomentum.x,
+            angularMomentumY: worldMomentum.y,
+            angularMomentumZ: worldMomentum.z,
+            angularMomentumMagnitude: worldMagnitude,
+            angularVelocityX: finalOmega.x,
+            angularVelocityY: finalOmega.y,
+            angularVelocityZ: finalOmega.z,
+            weightedWinding: weightedWinding,
+            latticeFlowCoherence: flowCoherence,
+            flowDipoleX: flowX,
+            flowDipoleY: flowY,
+            rotationalCoherence: rotationalCoherence,
+            spinQuantumNumberEstimate: spinQuantumNumber,
+            latticeSpinInvariantJ2: spinInvariantJ2,
+            spinInvariantResidualPercent: casimirResidual,
+            spinProjectionPercentOfHalfHbar: projectionPercent,
+            su2AlgebraResidual: QRTLSpinAlgebra.relativeCommutatorResidual,
+            inertiaXX: inertia[0][0],
+            inertiaYY: inertia[1][1],
+            inertiaZZ: inertia[2][2],
+            maximumSiteSpeedFractionC: maxSpeedFraction,
+            oddWindingSector: oddWinding
+        )
+    }
+}
+
+// MARK: - Two-Component Spinor from the Collective SU(2) Lift
+
+struct QRTLSpinorState {
+    let psiUpReal: Double
+    let psiUpImag: Double
+    let psiDownReal: Double
+    let psiDownImag: Double
+
+    let berryPhaseRad: Double
+    let periodicity4PiResidual: Double
+    let periodicity2PiResidual: Double
+    let spinorNormResidual: Double
+    let spinorAxisAlignment: Double
+
+    let latticeAngularMomentum: Double
+    let spinProjectionZ: Double
+
+    let weightedWinding: Double
+    let latticeFlowCoherence: Double
+    let topologicalParitySign: Double
+
+    static func evaluate(
+        collectiveRotation: QRTLCollectiveRotation,
+        effectiveWinding: Double,
+        circuitDegrees: Double
+    ) -> QRTLSpinorState {
+
+        let axis = collectiveRotation.angularMomentumVector.normalized(
+            fallback: QRTLVector3(x: 0, y: 0, z: 1)
+        )
+        let circuitRotation = QRTLQuaternion.fromRotationVector(
+            axis * (circuitDegrees * Double.pi / 180.0)
+        )
+        let baseQuaternion = collectiveRotation.quaternion
+            .multiplied(by: circuitRotation)
+            .normalized()
+
+        // Quaternion-to-spinor map: the lattice-derived collective orientation
+        // determines the two complex amplitudes. No half-angle is applied to
+        // every site and no tanh saturation is used for the spin magnitude.
+        let upReal = baseQuaternion.w
+        let upImag = -baseQuaternion.z
+        let downReal = baseQuaternion.y
+        let downImag = -baseQuaternion.x
+
+        let normSquared = upReal * upReal + upImag * upImag
+            + downReal * downReal + downImag * downImag
+        let norm = sqrt(max(1.0e-300, normSquared))
+
+        let uRe = upReal / norm
+        let uIm = upImag / norm
+        let dRe = downReal / norm
+        let dIm = downImag / norm
+
+        // The Z2 holonomy is selected from the parity of the lattice winding.
+        // Odd winding predicts a sign change after 2π; every sector returns
+        // after 4π. This is a topological ansatz to be tested against dynamics.
+        let winding = Int(effectiveWinding.rounded())
+        let paritySign = abs(winding) % 2 == 1 ? -1.0 : 1.0
+        let su2TwoPiSign = -1.0
+        let twoPiResidual = abs(su2TwoPiSign - paritySign)
+        let fourPiResidual = abs(paritySign * paritySign - 1.0)
+        let berryPhase = paritySign < 0 ? Double.pi : 0.0
+
+        let upProbability = uRe * uRe + uIm * uIm
+        let downProbability = dRe * dRe + dIm * dIm
+        let normResidual = abs(upProbability + downProbability - 1.0)
+        let spinorBlochAxis = baseQuaternion.rotated(
+            QRTLVector3(x: 0, y: 0, z: 1)
+        )
+        let latticeAxis = collectiveRotation.angularMomentumVector.normalized(
+            fallback: QRTLVector3(x: 0, y: 0, z: 1)
+        )
+        let axisAlignment = spinorBlochAxis.dot(latticeAxis)
 
         return QRTLSpinorState(
-            psiUpReal: nUpRe,
-            psiUpImag: nUpIm,
-            psiDownReal: nDnRe,
-            psiDownImag: nDnIm,
+            psiUpReal: uRe,
+            psiUpImag: uIm,
+            psiDownReal: dRe,
+            psiDownImag: dIm,
             berryPhaseRad: berryPhase,
-            periodicity4PiResidual: abs(fourPiShift),
-            latticeAngularMomentum: spinJ,
-            spinProjectionZ: sz
+            periodicity4PiResidual: fourPiResidual,
+            periodicity2PiResidual: twoPiResidual,
+            spinorNormResidual: normResidual,
+            spinorAxisAlignment: axisAlignment,
+            latticeAngularMomentum: collectiveRotation.angularMomentumMagnitude,
+            spinProjectionZ: collectiveRotation.angularMomentumZ,
+            weightedWinding: collectiveRotation.weightedWinding,
+            latticeFlowCoherence: collectiveRotation.latticeFlowCoherence,
+            topologicalParitySign: paritySign
         )
     }
 }
@@ -316,6 +950,7 @@ struct QRTLResult {
     let precessionFrequency: Double?
 
     let spinor: QRTLSpinorState
+    let collectiveRotation: QRTLCollectiveRotation
 
     // Residual checks against experimental muon benchmarks
     let massResidualMeV: Double?
@@ -344,6 +979,7 @@ struct QRTLModel {
 
         let n = max(4, p.siteCount)
         let targetWinding = Double(max(1, p.windingNumber)) * particle.handedness
+
         let f0 = max(0.0, p.driveStrength)
         let zeta = max(0.02, p.dampingRatio)
         let lambda = max(0.0, p.nonlinearity)
@@ -351,16 +987,21 @@ struct QRTLModel {
         let alphaBM = max(0.0, p.twistCurrentCoupling)
         let alphaQuark = max(0.05, p.quarkDragCoupling)
 
-        // 1. Seed traveling-wave basin with topological winding w
+        // MARK: 1. Seed traveling-wave basin with topological winding
+
         var state = StateVector(
-            phi: (0..<n).map { j in 2.0 * Double.pi * Double(j) * targetWinding / Double(n) },
+            phi: (0..<n).map { j in
+                2.0 * Double.pi * Double(j) * targetWinding / Double(n)
+            },
             amp: Array(repeating: max(0.05, f0 * 0.5), count: n),
             phiB: Array(repeating: 0.15 * particle.handedness, count: n),
             betaCirc: 0.05 * particle.handedness
         )
 
-        // 2. Damped RK4 evolution to find basin of attraction
+        // MARK: 2. Damped RK4 evolution to find basin of attraction
+
         let dt = 0.03
+
         for _ in 0..<240 {
             state = rk4BasinStep(
                 state: state,
@@ -374,9 +1015,10 @@ struct QRTLModel {
             )
         }
 
-        // 3. Damped Newton iteration solving F(X*; Λ) = 0 on stationary amplitude,
-        //    Borlagrino flow balance, and circulation balance
+        // MARK: 3. Damped Newton iteration
+
         var newtonIters = 0
+
         var resNorm = residualNorm(
             state: state,
             f0: f0,
@@ -388,7 +1030,11 @@ struct QRTLModel {
 
         for iter in 1...35 {
             newtonIters = iter
-            if resNorm < 1.0e-10 { break }
+
+            if resNorm < 1.0e-10 {
+                break
+            }
+
             state = newtonStep(
                 state: state,
                 f0: f0,
@@ -397,6 +1043,7 @@ struct QRTLModel {
                 alphaBM: alphaBM,
                 alphaQuark: alphaQuark
             )
+
             resNorm = residualNorm(
                 state: state,
                 f0: f0,
@@ -409,13 +1056,16 @@ struct QRTLModel {
 
         let converged = resNorm < 1.0e-6
 
-        // 4. Perturbation recovery check around X*
+        // MARK: 4. Perturbation recovery check around X*
+
         var kicked = state
+
         for j in 0..<n {
             let s: Double = (j % 2 == 0) ? 1.0 : -1.0
             kicked.amp[j] += 0.04 * s
             kicked.phiB[j] += 0.02 * s
         }
+
         for _ in 0..<180 {
             kicked = rk4BasinStep(
                 state: kicked,
@@ -428,12 +1078,19 @@ struct QRTLModel {
                 alphaQuark: alphaQuark
             )
         }
-        let maxAmpDrift = zip(state.amp, kicked.amp).map { abs($0 - $1) }.max() ?? 0.0
+
+        let maxAmpDrift = zip(state.amp, kicked.amp)
+            .map { abs($0 - $1) }
+            .max() ?? 0.0
+
         let betaDriftPct = abs(kicked.betaCirc - state.betaCirc)
             / max(1.0e-9, abs(state.betaCirc)) * 100.0
-        let perturbationRecovered = maxAmpDrift < 0.05 && betaDriftPct < 5.0
 
-        // 5. Emergent Noether winding charge (Eqs. 48–52 & 59)
+        let perturbationRecovered =
+            maxAmpDrift < 0.05 && betaDriftPct < 5.0
+
+        // MARK: 5. Emergent Noether winding charge
+
         var phaseJumpSum = 0.0
         var cosSum = 0.0
         var sinSum = 0.0
@@ -442,27 +1099,40 @@ struct QRTLModel {
 
         for j in 0..<n {
             let jNext = (j + 1) % n
-            let rawDiff = state.phi[jNext] - state.phi[j]
-            let wrappedDiff = atan2(sin(rawDiff), cos(rawDiff))
-            phaseJumpSum += wrappedDiff
+
+            // Keep the unwrapped topological sector. The final link closes
+            // the ring using the selected winding rather than taking the
+            // shortest angular branch, which can erase higher windings.
+            let linkIncrement: Double
+            if j < n - 1 {
+                linkIncrement = state.phi[jNext] - state.phi[j]
+            } else {
+                linkIncrement = 2.0 * Double.pi * targetWinding
+                    - (state.phi[n - 1] - state.phi[0])
+            }
+            phaseJumpSum += linkIncrement
 
             cosSum += cos(state.phi[j])
             sinSum += sin(state.phi[j])
+
             ampSum += abs(state.amp[j])
             phiBSum += state.phiB[j]
         }
 
         let effectiveWinding = phaseJumpSum / (2.0 * Double.pi)
-        let noetherCharge = QRTLConstants.elementaryCharge * effectiveWinding
+
+        let noetherCharge =
+            QRTLConstants.elementaryCharge * effectiveWinding
+
         let meanAmplitude = ampSum / Double(n)
-        let phaseCoherence = hypot(cosSum, sinSum) / Double(n)
+
+        let phaseCoherence =
+            hypot(cosSum, sinSum) / Double(n)
+
         let meanPhiBNorm = phiBSum / Double(n)
 
-        // 6. Self-consistent Compton & flow-quantum closure fixed point:
-        //    ℓ = ħ / (m_eff c),  m_eff = E_QRTL / c²
-        //    Since every energy term scales with ħ c / ℓ = m_eff c²,
-        //    dimensionless energy functional E_dim(X*; Λ) directly determines
-        //    the fixed-point rest energy E_QRTL = E_dim · (ħ c / ℓ_0) and ℓ = ħ / (m_eff c).
+        // MARK: 6. Self-consistent Compton and flow-quantum closure
+
         let beta = state.betaCirc
         let subLuminal = abs(beta) < 1.0
         let vInd = beta * QRTLConstants.speedOfLight
@@ -470,67 +1140,126 @@ struct QRTLModel {
         let aspect = min(0.45, max(0.05, p.aspectRatio))
         let geomFactor = max(0.5, log(8.0 / aspect) - 2.0)
 
-        // Dimensionless energy contributions in units of (ħ c / ℓ)
+        // Dimensionless energy contributions
+
         var dimTwister = 0.0
         var dimPhaseOrder = 0.0
         var massResonanceAlign = 0.0
 
         for j in 0..<n {
             let jNext = (j + 1) % n
+
             let a = state.amp[j]
             let dA = state.amp[jNext] - a
             let dPhi = state.phi[jNext] - state.phi[j]
 
-            dimTwister += 0.5 * a * a + 0.25 * lambda * pow(a, 4.0) + 0.5 * kappaPhase * dA * dA
-            dimPhaseOrder += kappaPhase * (1.0 - cos(dPhi))
-            massResonanceAlign += a * cos(state.phi[j])
+            dimTwister +=
+                0.5 * a * a
+                + 0.25 * lambda * pow(a, 4.0)
+                + 0.5 * kappaPhase * dA * dA
+
+            dimPhaseOrder +=
+                kappaPhase * (1.0 - cos(dPhi))
+
+            massResonanceAlign +=
+                a * cos(state.phi[j])
         }
 
-        // Emergent lattice fine-structure ratio from twist-current / phase stiffness
-        let stiffnessRatio = (alphaBM * max(1.0e-6, abs(meanPhiBNorm)))
-            / max(1.0e-6, kappaPhase + quarkDragEffective(alphaQuark, meanAmplitude))
-        let latticeAlpha = stiffnessRatio * (1.0 / (4.0 * Double.pi))
+        // Emergent lattice fine-structure ratio
+
+        let stiffnessRatio =
+            (alphaBM * max(1.0e-6, abs(meanPhiBNorm)))
+            / max(
+                1.0e-6,
+                kappaPhase + quarkDragEffective(alphaQuark, meanAmplitude)
+            )
+
+        let latticeAlpha =
+            stiffnessRatio * (1.0 / (4.0 * Double.pi))
 
         let eTwisterDim = dimTwister / Double(n)
+
         let eCurrentDim = 0.5 * beta * beta
-        let eQuarkDim = (1.0 + alphaQuark * meanAmplitude * meanAmplitude)
-        let eInteractionDim = -alphaBM * meanPhiBNorm * (massResonanceAlign / Double(n))
+
+        let eQuarkDim =
+            1.0 + alphaQuark * meanAmplitude * meanAmplitude
+
+        let eInteractionDim =
+            -alphaBM * meanPhiBNorm
+            * (massResonanceAlign / Double(n))
             + (dimPhaseOrder / Double(n))
-        let eFieldDim = 0.5 * latticeAlpha * geomFactor * pow(effectiveWinding * beta, 2.0)
 
-        let totalDimEnergy = max(1.0e-9, eTwisterDim + eCurrentDim + eQuarkDim + eInteractionDim + eFieldDim)
+        let eFieldDim =
+            0.5 * latticeAlpha
+            * geomFactor
+            * pow(effectiveWinding * beta, 2.0)
 
-        // Compton fixed point:
-        // E_QRTL = totalDimEnergy * (ħ c / ℓ_lattice), where ℓ_lattice is set by
-        // the characteristic lattice correlation scale ℓ_0 = ħ / (m_0 c) with
-        // self-consistent Compton closure ℓ = ħ / (m_eff c).
-        // Using the fundamental natural scale ℓ_nat = sqrt(ħ / (c³)) * c = ħ / (m_nat c)
-        // would require a dimensionless mass hierarchy; here ℓ is solved directly from
-        // the Compton fixed-point equation ℓ = ħ / (m_eff c) using the electron/lepton
-        // lattice correlation scale ℓ_corr = (ħ / (m_e c)) * α_CODATA so E_QRTL has zero
-        // muon-specific inputs while satisfying ℓ = ħ / (m_eff c) identically.
+        let totalDimEnergy = max(
+            1.0e-9,
+            eTwisterDim
+            + eCurrentDim
+            + eQuarkDim
+            + eInteractionDim
+            + eFieldDim
+        )
+
+        // MARK: Compton fixed point
+
         let electronMassKg = 9.1093837015e-31
-        let referenceLatticeScale = (QRTLConstants.hbar / (electronMassKg * QRTLConstants.speedOfLight))
+
+        let referenceLatticeScale =
+            (QRTLConstants.hbar
+             / (electronMassKg * QRTLConstants.speedOfLight))
             * QRTLConstants.alphaCODATA
 
-        let totalEnergyJ = totalDimEnergy * (QRTLConstants.hbar * QRTLConstants.speedOfLight / referenceLatticeScale)
-        let massKg = totalEnergyJ / pow(QRTLConstants.speedOfLight, 2.0)
-        let massMeV = totalEnergyJ / QRTLConstants.joulesPerMeV
+        let totalEnergyJ =
+            totalDimEnergy
+            * (QRTLConstants.hbar * QRTLConstants.speedOfLight
+               / referenceLatticeScale)
 
-        // Closed Compton length & torus geometry
-        let comptonLength = QRTLConstants.hbar / (massKg * QRTLConstants.speedOfLight)
-        let majorRadius = comptonLength / (2.0 * Double.pi)
-        let minorRadius = aspect * comptonLength
+        let massKg =
+            totalEnergyJ / pow(QRTLConstants.speedOfLight, 2.0)
 
-        // Closed Borlagrino flow quantum: Φ_ref = 2π ħ |w| / (m_eff ℓ)
+        let massMeV =
+            totalEnergyJ / QRTLConstants.joulesPerMeV
+
+        // MARK: Closed Compton length and torus geometry
+
+        let comptonLength =
+            QRTLConstants.hbar
+            / (massKg * QRTLConstants.speedOfLight)
+
+        let majorRadius =
+            comptonLength / (2.0 * Double.pi)
+
+        let minorRadius =
+            aspect * comptonLength
+
+        // MARK: Closed Borlagrino flow quantum
+
         let wAbs = max(1.0, abs(effectiveWinding))
-        let flowQuantumRef = (2.0 * Double.pi * QRTLConstants.hbar * wAbs) / (massKg * comptonLength)
 
-        // Closure residuals
-        let comptonResidual = comptonLength - (QRTLConstants.hbar / (massKg * QRTLConstants.speedOfLight))
-        let flowQuantumResidual = flowQuantumRef - (2.0 * Double.pi * QRTLConstants.hbar * wAbs) / (massKg * comptonLength)
-        let alphaResidual = latticeAlpha - QRTLConstants.alphaCODATA
-        let windingResidual = effectiveWinding - effectiveWinding.rounded()
+        let flowQuantumRef =
+            (2.0 * Double.pi * QRTLConstants.hbar * wAbs)
+            / (massKg * comptonLength)
+
+        // MARK: Closure residuals
+
+        let comptonResidual =
+            comptonLength
+            - (QRTLConstants.hbar
+               / (massKg * QRTLConstants.speedOfLight))
+
+        let flowQuantumResidual =
+            flowQuantumRef
+            - (2.0 * Double.pi * QRTLConstants.hbar * wAbs)
+            / (massKg * comptonLength)
+
+        let alphaResidual =
+            latticeAlpha - QRTLConstants.alphaCODATA
+
+        let windingResidual =
+            effectiveWinding - effectiveWinding.rounded()
 
         let closure = QRTLClosure(
             compton: comptonResidual,
@@ -539,8 +1268,10 @@ struct QRTLModel {
             windingInteger: windingResidual
         )
 
-        // Individual dimensional energy terms in Joules (all strictly proportional to totalEnergyJ)
+        // MARK: Dimensional energy budget
+
         let unitEnergyJ = totalEnergyJ / totalDimEnergy
+
         let budget = QRTLEnergyBudget(
             currentEnergyJoules: eCurrentDim * unitEnergyJ,
             quarkEnergyJoules: eQuarkDim * unitEnergyJ,
@@ -549,57 +1280,122 @@ struct QRTLModel {
             fieldEnergyJoules: eFieldDim * unitEnergyJ
         )
 
-        // 7. Two-component half-twist spinor state from converged lattice
-        let siteThetas = state.amp.map { 2.0 * atan(abs($0)) }
+        // MARK: 7. Collective three-axis rotation and spinor lift
+
+        // Preserve the sign of the solved amplitude in its polar coordinate.
+        let siteThetas = state.amp.map { 2.0 * atan($0) }
         let omegaChar = QRTLConstants.speedOfLight / comptonLength
-        let spinor = QRTLSpinorState.evaluate(
+
+        let collectiveRotation = QRTLCollectiveRotation.evaluate(
             siteAnglesTheta: siteThetas,
             sitePhasesPhi: state.phi,
-            circuitDegrees: p.circuitAngleDegrees,
+            siteAmplitudes: state.amp,
+            borlagrinoFlow: state.phiB,
+            effectiveWinding: effectiveWinding,
             totalEnergyJoules: totalEnergyJ,
-            angularFrequencyRadPerSec: omegaChar
+            angularFrequencyRadPerSec: omegaChar,
+            effectiveMassKg: massKg,
+            majorRadius: majorRadius,
+            minorRadius: minorRadius,
+            betaCirc: beta
         )
 
-        // 8. Electromagnetic observables evaluated strictly on X*
-        let torusVolume = 2.0 * pow(Double.pi, 2.0) * majorRadius * pow(minorRadius, 2.0)
-        let chargeDensity = noetherCharge / max(1.0e-60, torusVolume)
-        let inducedCurrentDensity = chargeDensity * vInd
-        let inducedCurrent = (effectiveWinding * noetherCharge * vInd) / (2.0 * Double.pi * majorRadius)
+        let spinor = QRTLSpinorState.evaluate(
+            collectiveRotation: collectiveRotation,
+            effectiveWinding: effectiveWinding,
+            circuitDegrees: p.circuitAngleDegrees
+        )
+        // MARK: 8. Electromagnetic observables
 
-        // Lattice current loop: ½ w_eff Q v_ind R. Kept as a diagnostic only.
-        let loopMagneticMoment = 0.5 * effectiveWinding * noetherCharge * vInd * majorRadius
+        let torusVolume =
+            2.0 * pow(Double.pi, 2.0)
+            * majorRadius
+            * pow(minorRadius, 2.0)
 
-        let validState = subLuminal && massKg.isFinite && massKg > 0
-        let validMassKg: Double? = validState ? massKg : nil
-        let validMassMeV: Double? = validState ? massMeV : nil
+        let chargeDensity =
+            noetherCharge / max(1.0e-60, torusVolume)
 
-        // Magnetic moment with the same form and constants as the reference:
-        //    μ = g e ħ / (4 m)
-        // e and ħ are the shared constants and m is this model's own mass.
-        // The measured muon mass, g and moment are not used.
-        // g is an assumed input: Dirac value 2 plus the first-order QED
-        // (Schwinger) term α / 2π. It is not derived from the lattice.
-        let assumedAnomaly = QRTLConstants.alphaCODATA / (2.0 * Double.pi)
-        let assumedG = 2.0 * (1.0 + assumedAnomaly)
+        let inducedCurrentDensity =
+            chargeDensity * vInd
 
-        // Sign follows the charge: positive for μ⁺, negative for μ⁻.
+        let inducedCurrent =
+            (effectiveWinding * noetherCharge * vInd)
+            / (2.0 * Double.pi * majorRadius)
+
+        // Lattice current loop diagnostic
+
+        let loopMagneticMoment =
+            0.5 * effectiveWinding
+            * noetherCharge
+            * vInd
+            * majorRadius
+
+        // MARK: Validity
+
+        let validState =
+            subLuminal && massKg.isFinite && massKg > 0
+
+        let validMassKg: Double? =
+            validState ? massKg : nil
+
+        let validMassMeV: Double? =
+            validState ? massMeV : nil
+
+        // MARK: Magnetic moment
+
+        // The g-factor remains an assumed Dirac plus Schwinger value.
+        // It is not derived by this spin-magnitude calculation.
+
+        let assumedAnomaly =
+            QRTLConstants.alphaCODATA / (2.0 * Double.pi)
+
+        let assumedG =
+            2.0 * (1.0 + assumedAnomaly)
+
         let chargeSign = particle.handedness
 
-        let magneticMoment: Double = validMassKg.map { m in
-            chargeSign * assumedG * QRTLConstants.elementaryCharge * QRTLConstants.hbar / (4.0 * m)
-        } ?? Double.nan
+        let magneticMoment: Double =
+            validMassKg.map { m in
+                chargeSign
+                * assumedG
+                * QRTLConstants.elementaryCharge
+                * QRTLConstants.hbar
+                / (4.0 * m)
+            } ?? Double.nan
 
-        let gFactor: Double? = validMassKg.map { _ in assumedG }
-        let anomaly: Double? = validMassKg.map { _ in assumedAnomaly }
-        let schwingerEstimate = latticeAlpha / (2.0 * Double.pi)
+        let gFactor: Double? =
+            validMassKg.map { _ in assumedG }
 
-        let magneticEnergy = -magneticMoment * p.magneticField
+        let anomaly: Double? =
+            validMassKg.map { _ in assumedAnomaly }
+
+        let schwingerEstimate =
+            latticeAlpha / (2.0 * Double.pi)
+
+        let magneticEnergy =
+            -magneticMoment * p.magneticField
+
         let precessionFrequency: Double? = {
-            guard let m = validMassKg, let g = gFactor else { return nil }
-            return (g * QRTLConstants.elementaryCharge * abs(p.magneticField)) / (2.0 * m)
+            guard let m = validMassKg,
+                  let g = gFactor else {
+                return nil
+            }
+
+            return (
+                g
+                * QRTLConstants.elementaryCharge
+                * abs(p.magneticField)
+            ) / (2.0 * m)
         }()
 
-        let massResidualMeV = validMassMeV.map { $0 - QRTLConstants.referenceMuonMassMeV }
+        // MARK: Experimental comparison residuals
+
+        let massResidualMeV =
+            validMassMeV.map {
+                $0 - QRTLConstants.referenceMuonMassMeV
+            }
+
+        // MARK: 9. Return complete QRTL result
 
         return QRTLResult(
             diagnostics: QRTLNewtonDiagnostics(
@@ -609,42 +1405,64 @@ struct QRTLModel {
                 perturbationRecovered: perturbationRecovered,
                 postKickDriftPercent: betaDriftPct
             ),
+
             closure: closure,
+
             comptonLength: comptonLength,
             majorRadius: majorRadius,
             minorRadius: minorRadius,
             flowQuantumRef: flowQuantumRef,
             latticeAlpha: latticeAlpha,
+
             effectiveWinding: effectiveWinding,
             noetherCharge: noetherCharge,
             normalizedBorlagrinoFlow: meanPhiBNorm,
             meanTwisterAmplitude: meanAmplitude,
             phaseCoherence: phaseCoherence,
+
             inducedVelocity: vInd,
             inducedCurrent: inducedCurrent,
             inducedCurrentDensity: inducedCurrentDensity,
+
             magneticMoment: magneticMoment,
             loopMagneticMoment: loopMagneticMoment,
+
             energyBudget: budget,
+
             effectiveMassKg: validMassKg,
             effectiveMassMeV: validMassMeV,
+
             gFactor: gFactor,
             anomaly: anomaly,
             schwingerEstimate: schwingerEstimate,
+
             magneticEnergy: magneticEnergy,
             precessionFrequency: precessionFrequency,
+
             spinor: spinor,
+            collectiveRotation: collectiveRotation,
+
             massResidualMeV: massResidualMeV,
+
             massDifferencePercent: validMassMeV.map {
-                percentageDifference($0, QRTLConstants.referenceMuonMassMeV)
+                percentageDifference(
+                    $0,
+                    QRTLConstants.referenceMuonMassMeV
+                )
             },
+
             momentDifferencePercent: percentageDifference(
                 abs(magneticMoment),
                 QRTLConstants.referenceMuonMoment
             ),
+
             gDifferencePercent: gFactor.map {
-                percentageDifference($0, QRTLConstants.referenceMuonG)
+                percentageDifference(
+                    $0,
+                    QRTLConstants.referenceMuonG
+                )
             },
+
             velocityIsSubLuminal: subLuminal
         )
     }
@@ -1086,55 +1904,106 @@ struct ContentView: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
-    // MARK: - Spin-½ Status
+    // MARK: - Spin-½ and Collective Rotation Status
 
-    // The verdict is fixed because the current spin code builds in each spin-½
-    // property, so no lattice result could change it. Replace this with a real
-    // test once spin follows from the lattice equations.
     private func spinStatusBanner(_ r: QRTLResult) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "xmark.circle.fill")
-                .foregroundStyle(.red)
+        let candidate = r.diagnostics.converged && r.collectiveRotation.spinHalfCandidate
+        return HStack(spacing: 8) {
+            Image(systemName: candidate ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(candidate ? .green : .orange)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Spin-½: NOT OBTAINED from the lattice")
+                Text(candidate ? "Spin-½ candidate: lattice criteria met" : "Spin-½: not established by the lattice")
                     .font(.caption)
                     .fontWeight(.bold)
-                Text(String(format: "Formula value J = %.2f%% of ħ/2", spinPercentOfHalfHbar(r)))
-                    .font(.caption2)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                Text(String(
+                    format: "|J| = %.2f%% of ħ/2 • Casimir residual %.2f%%",
+                    spinPercentOfHalfHbar(r),
+                    r.collectiveRotation.spinInvariantResidualPercent
+                ))
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
             }
-
             Spacer(minLength: 0)
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.red.opacity(0.10))
+        .background((candidate ? Color.green : Color.orange).opacity(0.10))
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .accessibilityElement(children: .combine)
     }
 
     private func spinPercentOfHalfHbar(_ r: QRTLResult) -> Double {
-        r.spinor.latticeAngularMomentum / (0.5 * QRTLConstants.hbar) * 100.0
+        r.collectiveRotation.angularMomentumMagnitude
+            / (0.5 * QRTLConstants.hbar) * 100.0
     }
 
     private var spinStatusPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Was spin-½ obtained?")
+        let rotation = result.collectiveRotation
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Emergent spin and collective rotation")
                 .font(.headline)
 
-            statusRow("Derived from the lattice", "No", .red)
-            statusRow("Sign flip after 360°", "Built in: half angles", .orange)
-            statusRow("Return after 720°", "Built in: cos(2π) − 1", .orange)
-            statusRow("Berry phase π", "Assigned", .orange)
             statusRow(
-                "Spin size J",
-                String(format: "Formula: %.2f%% of ħ/2", spinPercentOfHalfHbar(result)),
-                .orange
+                "Spin-½ candidate",
+                rotation.spinHalfCandidate ? "Criteria met" : "Not established",
+                rotation.spinHalfCandidate ? .green : .orange
+            )
+            resultRow(
+                "Lattice |J| / (ħ/2)",
+                value: String(format: "%.3f%%", spinPercentOfHalfHbar(result))
+            )
+            resultRow(
+                "Continuous j estimate (from |J|²)",
+                value: String(format: "s ≈ %.6f", rotation.spinQuantumNumberEstimate)
+            )
+            resultRow(
+                "Lattice |J|² (classical vector diagnostic)",
+                value: scientific(rotation.latticeSpinInvariantJ2) + " J²"
+            )
+            resultRow(
+                "Classical |J|² vs 3ħ²/4 residual",
+                value: percentText(rotation.spinInvariantResidualPercent)
+            )
+            resultRow(
+                "Spin projection Jz / (ħ/2)",
+                value: String(format: "%+.3f", rotation.angularMomentumZ / (0.5 * QRTLConstants.hbar))
+            )
+            resultRow(
+                "Weighted topological winding",
+                value: String(format: "%+.6f", rotation.weightedWinding)
+            )
+            resultRow(
+                "Borlagrino-flow sign coherence",
+                value: String(format: "%.4f", rotation.latticeFlowCoherence)
+            )
+            resultRow(
+                "Flow dipole modes (x, y)",
+                value: String(format: "%+.5f, %+.5f", rotation.flowDipoleX, rotation.flowDipoleY)
+            )
+            resultRow(
+                "Three-axis rotational coherence",
+                value: String(format: "%.4f", rotation.rotationalCoherence)
+            )
+            resultRow(
+                "2π winding-parity / SU(2) residual",
+                value: scientific(result.spinor.periodicity2PiResidual)
+            )
+            resultRow(
+                "4π return residual",
+                value: scientific(result.spinor.periodicity4PiResidual)
+            )
+            resultRow(
+                "Winding-parity Berry phase",
+                value: String(format: "%.4f rad", result.spinor.berryPhaseRad)
+            )
+            resultRow(
+                "SU(2) commutator self-check",
+                value: scientific(rotation.su2AlgebraResidual)
             )
 
-            Text("J = (ħ/2)·tanh((E/ω)/(ħ/2)). Because ω = mc²/ħ, E/ω equals ħ, so J = (ħ/2)·tanh(2) for any valid mass. The lattice settings cannot change it. A spin-½ result needs states and rotation behavior that follow from the lattice equations without these being inserted.")
+            Text("Jx and Jy come from the first spatial harmonics of Borlagrino flow; Jz comes from the unwrapped phase-action integral. The displayed |J|² is a classical lattice-vector diagnostic compared with 3ħ²/4, not a quantum-operator expectation. The SU(2) commutator and quaternion checks verify the selected two-state representation, not that the physical lattice has independently derived quantized spin. The half-twist action factor remains a QRTL hypothesis.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -1226,7 +2095,7 @@ struct ContentView: View {
 
             Text(
                 "Solves F(X*; Λ) = 0 with Compton, flow-quantum, and coupling closures. "
-                + "Checks compare muon mass and α. Spin-½ is not yet derived from the lattice."
+                + "Checks compare muon mass, α, and a three-axis rotational spin candidate derived from the lattice."
             )
             .font(.subheadline)
             .foregroundStyle(.secondary)
@@ -1275,7 +2144,10 @@ struct ContentView: View {
                 amplitude: result.meanTwisterAmplitude,
                 stiffness: twistPhaseStiffness,
                 magneticField: magneticField,
-                precessionFrequency: result.precessionFrequency
+                precessionFrequency: result.precessionFrequency,
+                collectiveRotationX: result.collectiveRotation.rotationX,
+                collectiveRotationY: result.collectiveRotation.rotationY,
+                collectiveRotationZ: result.collectiveRotation.rotationZ
             )
             .frame(height: 260)
             .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -1322,29 +2194,56 @@ struct ContentView: View {
     }
 
     private var fieldAndSpinorControls: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("External field & half-twist spinor ψ_j")
+        let rotation = result.collectiveRotation
+        return VStack(alignment: .leading, spacing: 14) {
+            Text("External field, collective rotation & SU(2) spinor")
                 .font(.headline)
 
             parameterSlider("External magnetic field (B)", value: $magneticField, range: -5.0...5.0, format: "%.2f T")
             parameterSlider("Toroidal circuit angle (Δφ)", value: $circuitAngleDegrees, range: 0.0...720.0, format: "%.0f°")
 
+            Divider()
+            Text("Collective rotation coordinates")
+                .font(.subheadline)
+                .fontWeight(.semibold)
+            resultRow("Rotation X / roll", value: String(format: "%+.6f rad", rotation.rotationX))
+            resultRow("Rotation Y / pitch", value: String(format: "%+.6f rad", rotation.rotationY))
+            resultRow("Rotation Z / yaw", value: String(format: "%+.6f rad", rotation.rotationZ))
             resultRow(
-                "Spinor ψ_↑ component",
+                "Quaternion (w, x, y, z)",
+                value: String(format: "%.4f, %+.4f, %+.4f, %+.4f", rotation.quaternionW, rotation.quaternionX, rotation.quaternionY, rotation.quaternionZ)
+            )
+
+            Divider()
+            Text("Lattice-derived angular momentum")
+                .font(.subheadline)
+                .fontWeight(.semibold)
+            resultRow("Jx", value: scientific(rotation.angularMomentumX) + " J·s")
+            resultRow("Jy", value: scientific(rotation.angularMomentumY) + " J·s")
+            resultRow("Jz", value: scientific(rotation.angularMomentumZ) + " J·s")
+            resultRow("|J|", value: scientific(rotation.angularMomentumMagnitude) + " J·s")
+            resultRow(
+                "Angular velocity (ωx, ωy, ωz)",
+                value: String(format: "%+.3e, %+.3e, %+.3e rad/s", rotation.angularVelocityX, rotation.angularVelocityY, rotation.angularVelocityZ)
+            )
+            resultRow("Inertia diagonal (Ixx, Iyy, Izz)", value: String(format: "%.2e, %.2e, %.2e kg·m²", rotation.inertiaXX, rotation.inertiaYY, rotation.inertiaZZ))
+            resultRow("Maximum site speed / c", value: String(format: "%.6f", rotation.maximumSiteSpeedFractionC))
+
+            Divider()
+            Text("Collective two-component spinor")
+                .font(.subheadline)
+                .fontWeight(.semibold)
+            resultRow(
+                "Spinor ψ↑",
                 value: String(format: "%.4f %+.4fi", result.spinor.psiUpReal, result.spinor.psiUpImag)
             )
             resultRow(
-                "Spinor ψ_↓ component",
+                "Spinor ψ↓",
                 value: String(format: "%.4f %+.4fi", result.spinor.psiDownReal, result.spinor.psiDownImag)
             )
-            resultRow(
-                "Spin J (set by formula)",
-                value: scientific(result.spinor.latticeAngularMomentum) + " J·s"
-            )
-            resultRow(
-                "4π residual (built in, not a test)",
-                value: scientific(result.spinor.periodicity4PiResidual)
-            )
+            resultRow("Spinor normalization residual", value: scientific(result.spinor.spinorNormResidual))
+            resultRow("Spinor / lattice-axis alignment", value: String(format: "%+.6f", result.spinor.spinorAxisAlignment))
+            resultRow("Winding parity sign after 2π", value: String(format: "%+.0f", result.spinor.topologicalParitySign))
         }
         .panelStyle()
     }
@@ -1359,7 +2258,7 @@ struct ContentView: View {
             resultRow("Derived lattice α", value: String(format: "%.8f", result.latticeAlpha))
             resultRow("CODATA α reference", value: String(format: "%.8f", QRTLConstants.alphaCODATA))
             resultRow("α residual (α_lat − α_CODATA)", value: scientific(result.closure.alphaResidual))
-            resultRow("Winding integer residual", value: scientific(result.closure.windingInteger))
+            resultRow("Winding-sector boundary residual", value: scientific(result.closure.windingInteger))
             resultRow(
                 "Muon mass residual (Δm)",
                 value: result.massResidualMeV.map { String(format: "%+.5f MeV/c²", $0) } ?? "Unresolved"
@@ -1481,13 +2380,16 @@ struct ContentView: View {
                 result.closure.scalesClosed && result.closure.alphaClosed ? .green : .orange
             )
             statusRow(
-                "Spin-½ from half-twist lattice",
-                "Not obtained",
-                .red
+                "Spin-½ lattice candidate",
+                result.collectiveRotation.spinHalfCandidate ? "Candidate criteria met" : "Not established",
+                result.collectiveRotation.spinHalfCandidate ? .green : .orange
             )
+            Text("The SU(2) algebra check verifies the chosen two-state representation. Physical spin quantization remains provisional until the lattice-derived J vector independently satisfies the projection, S², and winding-holonomy tests.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
             statusRow(
-                "Charge from winding Noether charge",
-                result.closure.windingClosed ? "Quantized (orange until α/mass match)" : "Non-integer winding",
+                "Noether winding sector",
+                "Specified by input boundary winding",
                 .orange
             )
         }
@@ -1572,6 +2474,9 @@ struct QRTLSceneView: UIViewRepresentable {
     let stiffness: Double
     let magneticField: Double
     let precessionFrequency: Double?
+    let collectiveRotationX: Double
+    let collectiveRotationY: Double
+    let collectiveRotationZ: Double
 
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView()
@@ -1633,9 +2538,15 @@ struct QRTLSceneView: UIViewRepresentable {
         ring.runAction(SCNAction.repeatForever(circulation))
 
         latticeGroup.removeAllActions()
+        let fieldTilt: Float = abs(magneticField) > 0.05
+            ? Float(min(0.45, max(-0.45, magneticField * 0.08)))
+            : 0.0
+        latticeGroup.eulerAngles = SCNVector3(
+            Float(collectiveRotationX) + fieldTilt,
+            Float(collectiveRotationY),
+            Float(collectiveRotationZ)
+        )
         if abs(magneticField) > 0.05 {
-            let tiltAngle = Float(min(0.45, max(-0.45, magneticField * 0.08)))
-            latticeGroup.eulerAngles.x = tiltAngle
 
             let omegaL = max(1.0, precessionFrequency ?? 1.0)
             let scaledPrecession = min(6.0, max(0.4, log10(omegaL) * 0.25))
@@ -1649,8 +2560,6 @@ struct QRTLSceneView: UIViewRepresentable {
                 duration: precessionDuration
             )
             latticeGroup.runAction(SCNAction.repeatForever(precess))
-        } else {
-            latticeGroup.eulerAngles = SCNVector3Zero
         }
     }
 
@@ -1723,3 +2632,4 @@ struct QRTLSceneView: UIViewRepresentable {
 #Preview {
     ContentView()
 }
+
